@@ -1,0 +1,10 @@
+# AGENTS.md - hardware/mainline/qcom/gnss
+
+Read this file before editing the Qualcomm QMI LOC GNSS HAL.
+
+- `kona-gnss` communicates with QMI LOC/DMS over QRTR (`libqmi-glib` /
+  `libqrtr-glib`).
+- `android.hardware.gnss-service.kona` spawns `/vendor/bin/kona-gnss` for
+  location streaming and XTRA/time/position assistance injection.
+- Follow `implementing-generic-hals`, `code-style`, and `git-commit-style`
+  skills.
