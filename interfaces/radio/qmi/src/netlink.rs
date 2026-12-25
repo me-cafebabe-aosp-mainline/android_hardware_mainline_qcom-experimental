@@ -7,16 +7,23 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use log::{info, warn};
 
 const RTM_NEWLINK: u16 = 16;
 const RTM_DELLINK: u16 = 17;
+const RTM_NEWADDR: u16 = 20;
 const NLM_F_REQUEST: u16 = 0x0001;
 const NLM_F_ACK: u16 = 0x0004;
+const NLM_F_REPLACE: u16 = 0x0100;
 const NLM_F_EXCL: u16 = 0x0200;
 const NLM_F_CREATE: u16 = 0x0400;
+
+const IFA_ADDRESS: u16 = 1;
+const IFA_LOCAL: u16 = 2;
+const IFA_F_NODAD: u8 = 0x02;
 
 const IFLA_IFNAME: u16 = 3;
 const IFLA_LINK: u16 = 5;
@@ -201,4 +208,44 @@ pub fn delete_link(ifname: &str) -> Result<(), i32> {
     msg[8..12].copy_from_slice(&2u32.to_ne_bytes());
 
     nl_transact(&msg)
+}
+
+fn add_addr_raw(ifname: &str, family: u8, prefix: u8, addr: &[u8]) -> Result<(), i32> {
+    let ifindex: u32 = fs::read_to_string(format!("/sys/class/net/{ifname}/ifindex"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .ok_or(libc::ENODEV)?;
+
+    let mut msg = Vec::with_capacity(64);
+    // nlmsghdr (16) + ifaddrmsg (8)
+    msg.resize(24, 0);
+    msg[16] = family;
+    msg[17] = prefix;
+    msg[18] = if family == libc::AF_INET6 as u8 {
+        IFA_F_NODAD
+    } else {
+        0
+    };
+    msg[19] = 0; // RT_SCOPE_UNIVERSE
+    msg[20..24].copy_from_slice(&ifindex.to_ne_bytes());
+
+    put_nla(&mut msg, IFA_LOCAL, addr);
+    put_nla(&mut msg, IFA_ADDRESS, addr);
+
+    let total_len = msg.len() as u32;
+    msg[0..4].copy_from_slice(&total_len.to_ne_bytes());
+    msg[4..6].copy_from_slice(&RTM_NEWADDR.to_ne_bytes());
+    msg[6..8]
+        .copy_from_slice(&(NLM_F_REQUEST | NLM_F_CREATE | NLM_F_REPLACE | NLM_F_ACK).to_ne_bytes());
+    msg[8..12].copy_from_slice(&3u32.to_ne_bytes());
+
+    nl_transact(&msg)
+}
+
+pub fn add_ipv4_addr(ifname: &str, addr: Ipv4Addr, prefix: u8) -> Result<(), i32> {
+    add_addr_raw(ifname, libc::AF_INET as u8, prefix, &addr.octets())
+}
+
+pub fn add_ipv6_addr(ifname: &str, addr: Ipv6Addr, prefix: u8) -> Result<(), i32> {
+    add_addr_raw(ifname, libc::AF_INET6 as u8, prefix, &addr.octets())
 }

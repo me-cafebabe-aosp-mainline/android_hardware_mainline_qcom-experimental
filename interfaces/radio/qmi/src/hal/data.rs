@@ -233,6 +233,17 @@ impl IRadioData for RadioDataHal {
             }
         };
 
+        if let Some(v4) = sess.settings.ipv4_addr {
+            if let Err(e) = netlink::add_ipv4_addr(&ifname, v4, sess.settings.ipv4_prefix) {
+                warn!("Failed to assign IPv4 {v4} on {ifname}: errno={e}");
+            }
+        }
+        if let Some(v6) = sess.settings.ipv6_addr {
+            if let Err(e) = netlink::add_ipv6_addr(&ifname, v6, sess.settings.ipv6_prefix) {
+                warn!("Failed to assign IPv6 {v6} on {ifname}: errno={e}");
+            }
+        }
+
         let res = Self::build_call_result(cid, &sess);
         self.state.slots[0]
             .lock()
