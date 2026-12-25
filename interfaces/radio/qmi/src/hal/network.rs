@@ -8,8 +8,9 @@
 use std::sync::{Arc, Mutex};
 
 use android_hardware_radio::aidl::android::hardware::radio::{
-    AccessNetwork::AccessNetwork, RadioConst, RadioError::RadioError,
-    RadioIndicationType::RadioIndicationType, RadioTechnology::RadioTechnology,
+    AccessNetwork::AccessNetwork, RadioAccessFamily::RadioAccessFamily, RadioConst,
+    RadioError::RadioError, RadioIndicationType::RadioIndicationType,
+    RadioTechnology::RadioTechnology,
 };
 use android_hardware_radio_modem::aidl::android::hardware::radio::modem::RadioState::RadioState;
 use android_hardware_radio_network::aidl::android::hardware::radio::network::{
@@ -429,17 +430,28 @@ impl IRadioNetwork for RadioNetworkHal {
             .unwrap()
             .allowed_network_types = bitmap;
         if self.slot == 0 {
+            let gsm_mask = RadioAccessFamily::GPRS.0
+                | RadioAccessFamily::EDGE.0
+                | RadioAccessFamily::GSM.0;
+            let umts_mask = RadioAccessFamily::UMTS.0
+                | RadioAccessFamily::HSDPA.0
+                | RadioAccessFamily::HSUPA.0
+                | RadioAccessFamily::HSPA.0
+                | RadioAccessFamily::HSPAP.0;
+            let lte_mask = RadioAccessFamily::LTE.0 | RadioAccessFamily::LTE_CA.0;
+            let nr_mask = RadioAccessFamily::NR.0;
+
             let mut mode_pref = 0u16;
-            if bitmap & (1 << 0 | 1 << 1 | 1 << 15) != 0 {
+            if bitmap & gsm_mask != 0 {
                 mode_pref |= 0x0004; // GSM
             }
-            if bitmap & (1 << 2 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 14) != 0 {
+            if bitmap & umts_mask != 0 {
                 mode_pref |= 0x0008; // UMTS
             }
-            if bitmap & (1 << 13 | 1 << 18) != 0 {
+            if bitmap & lte_mask != 0 {
                 mode_pref |= 0x0010; // LTE
             }
-            if bitmap & (1 << 19) != 0 {
+            if bitmap & nr_mask != 0 {
                 mode_pref |= 0x0040; // NR5G
             }
             if mode_pref == 0 {
