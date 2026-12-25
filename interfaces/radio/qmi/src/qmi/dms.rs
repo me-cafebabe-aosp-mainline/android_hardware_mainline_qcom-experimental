@@ -58,45 +58,47 @@ pub fn set_operating_mode(qrtr: &QrtrTransport, mode: u8) -> Result<(), QmiError
 }
 
 pub fn get_baseband_version(qrtr: &QrtrTransport) -> Result<String, QmiError> {
-    // Prefer SW version (0x0051 TLV 0x10) for MPSS string; fallback to revision (0x0023 TLV 0x01).
+    // Prefer DMS_GET_REVISION (0x0023 TLV 0x01) — matches stock Qualcomm RIL
+    // (e.g. "Q_V1_P14") and fits within Android's 91-byte dual-SIM property limit.
     if let Ok(resp) = qrtr.send_recv(
         ServiceId::Dms,
-        MSG_GET_SW_VERSION,
+        MSG_GET_REVISION,
         &[],
         Duration::from_secs(2),
     ) {
         if let Ok(r) = TlvReader::from_packet(&resp) {
             if r.check_result().is_ok() {
-                // TLV 0x10 contains length-prefixed/NUL-separated image versions; extract MPSS.* substring.
-                if let Some(v) = r.find(0x10) {
-                    let raw = String::from_utf8_lossy(v);
-                    if let Some(pos) = raw.find("MPSS.") {
-                        let mpss: String = raw[pos..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_graphic())
-                            .collect();
-                        if !mpss.is_empty() {
-                            return Ok(mpss);
-                        }
+                if let Some(v) = r.find(0x01) {
+                    let rev = String::from_utf8_lossy(v)
+                        .trim_matches(['\0', ' ', '\r', '\n'])
+                        .to_string();
+                    if !rev.is_empty() {
+                        return Ok(rev);
                     }
                 }
             }
         }
     }
+    // Fallback to DMS_GET_SW_VERSION (0x0051): clean MPSS ID (TLV 0x11) or short version (TLV 0x01).
     let resp = qrtr.send_recv(
         ServiceId::Dms,
-        MSG_GET_REVISION,
+        MSG_GET_SW_VERSION,
         &[],
         Duration::from_secs(2),
     )?;
     let r = TlvReader::from_packet(&resp)?;
     r.check_result()?;
-    let v = r
-        .find(0x01)
-        .ok_or(QmiError::Malformed("missing DMS revision TLV 0x01"))?;
-    Ok(String::from_utf8_lossy(v)
-        .trim_matches(['\0', ' ', '\r', '\n'])
-        .to_string())
+    for tlv in [0x11u8, 0x01u8] {
+        if let Some(v) = r.find(tlv) {
+            let s = String::from_utf8_lossy(v)
+                .trim_matches(['\0', ' ', '\r', '\n'])
+                .to_string();
+            if !s.is_empty() {
+                return Ok(s);
+            }
+        }
+    }
+    Err(QmiError::Malformed("missing DMS baseband version TLV"))
 }
 
 pub fn get_device_ids(qrtr: &QrtrTransport) -> Result<DeviceIds, QmiError> {
