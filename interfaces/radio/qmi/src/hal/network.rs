@@ -24,7 +24,7 @@ use android_hardware_radio_network::aidl::android::hardware::radio::network::{
     GsmSignalStrength::GsmSignalStrength, IRadioNetwork::IRadioNetwork,
     IRadioNetworkIndication::IRadioNetworkIndication,
     IRadioNetworkResponse::IRadioNetworkResponse, LteSignalStrength::LteSignalStrength,
-    NetworkScanRequest::NetworkScanRequest, NrDualConnectivityState::NrDualConnectivityState,
+    LteVopsInfo::LteVopsInfo, NetworkScanRequest::NetworkScanRequest, NrDualConnectivityState::NrDualConnectivityState,
     NrIndicators::NrIndicators, NrSignalStrength::NrSignalStrength,
     NrVopsInfo::{self as NrVopsInfoConst, NrVopsInfo},
     PrioritizedNetworkScanRequest::PrioritizedNetworkScanRequest,
@@ -120,7 +120,10 @@ impl RadioNetworkHal {
                 emfSupported: NrVopsInfoConst::EMF_INDICATOR_NR_CONNECTED_TO_5GCN,
             }),
             Rat::Lte => AccessTechnologySpecificInfo::EutranInfo(EutranRegistrationInfo {
-                lteVopsInfo: Default::default(),
+                lteVopsInfo: LteVopsInfo {
+                    isVopsSupported: true,
+                    isEmcBearerSupported: true,
+                },
                 nrIndicators: NrIndicators {
                     isEndcAvailable: info.endc_available,
                     isDcNrRestricted: false,
