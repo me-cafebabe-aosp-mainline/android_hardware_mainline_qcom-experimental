@@ -12,9 +12,15 @@ with zero AT-port, Cuttlefish, or ModemManager dependencies.
   modems (node 0) and external PCIe/MHI modems (node 3+).
 - **In-process RMNET/QMAPv5 data plane**: Auto-detects the parent raw-IP
   interface (`mhi_hwip0`, `rmnet_ipa0`, `ipa0`) and configures `rmnet_data0..N`
-  via `NETLINK_ROUTE` + QMI `WDA`/`WDS` (including IPv6 P-CSCF for VoLTE/VoNR).
+  via `NETLINK_ROUTE` + QMI `WDA`/`WDS`, with true dual-stack `IPV4V6`
+  support, `QMI_WDS_BIND_SUBSCRIPTION` for DSDS slot 2, `QMI_WDS_PACKET_SERVICE_STATUS_IND`
+  (`0x0022`) PDN drop / handover recovery, and IPv6 P-CSCF discovery for IMS.
+- **Voice, SMS, and IMS**: Full 5G NR SA / 4G LTE registration (`LteVopsInfo`
+  VoPS support for VoLTE/VoNR), SMS-over-IMS (`QMI_WMS_GET_SMSC_ADDRESS`),
+  and RCS compatibility.
 - **Event-driven power efficiency**: Uses QMI indications (`NAS` signal/reg,
-  `WMS` MT SMS, `VOICE` call status, `WDS` dormancy) with zero active polling.
+  `WMS` MT SMS, `VOICE` call status, `WDS` packet status) and in-process
+  `QMI_WDS_GO_DORMANT` (`0x0025`) fast dormancy with zero active polling.
 - **Vendor APEX**: `com.android.hardware.radio.qmi` (manifest name
   `com.android.hardware.radio`, `supportsRebootlessUpdate: true`).
 
