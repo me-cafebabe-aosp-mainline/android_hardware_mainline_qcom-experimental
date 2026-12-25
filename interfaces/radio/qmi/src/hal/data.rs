@@ -5,7 +5,10 @@
 
 //! `android.hardware.radio.data.IRadioData` (AIDL v5) — in-process QMI WDA/WDS + RMNET.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use android_hardware_radio::aidl::android::hardware::radio::{
     AccessNetwork::AccessNetwork, RadioError::RadioError, RadioIndicationType::RadioIndicationType,
@@ -21,11 +24,11 @@ use android_hardware_radio_data::aidl::android::hardware::radio::data::{
     SliceInfo::SliceInfo, SlicingConfig::SlicingConfig,
 };
 use binder::{Interface, Result as BinderResult, Strong};
-use log::warn;
+use log::{info, warn};
 
 use crate::hal::{qmi_to_radio_err, resp_err, resp_ok};
 use crate::netlink;
-use crate::qmi::wds;
+use crate::qmi::{wds, QmiHeader, TlvReader};
 use crate::state::ModemState;
 
 pub struct RadioDataHal {
@@ -244,7 +247,26 @@ impl IRadioData for RadioDataHal {
             }
         }
 
+        let mut sess = sess;
         let res = Self::build_call_result(cid, &sess);
+        let mon_fd = sess.fd.take();
+        let efd_raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        let mon_stop = if efd_raw >= 0 {
+            let dup_raw = unsafe { libc::fcntl(efd_raw, libc::F_DUPFD_CLOEXEC, 0) };
+            if dup_raw >= 0 {
+                sess.stop_efd = Some(unsafe { OwnedFd::from_raw_fd(efd_raw) });
+                Some(unsafe { OwnedFd::from_raw_fd(dup_raw) })
+            } else {
+                unsafe { libc::close(efd_raw) };
+                None
+            }
+        } else {
+            None
+        };
+        let packet_handle = sess.packet_handle;
+        let mon_ifname = sess.ifname.clone();
+        let mon_apn = sess.apn.clone();
+
         self.state.slots[0]
             .lock()
             .unwrap()
@@ -252,6 +274,90 @@ impl IRadioData for RadioDataHal {
             .insert(cid, sess);
         let _ = cb.setupDataCallResponse(&resp_ok(serial), &res);
         self.notify_call_list_changed();
+
+        if let (Some(wds_fd), Some(stop_fd)) = (mon_fd, mon_stop) {
+            let st = Arc::clone(&self.state);
+            let _ = thread::Builder::new()
+                .name(format!("qmi-wds-{cid}"))
+                .spawn(move || {
+                    let raw_fd = wds_fd.as_raw_fd();
+                    let stop_raw = stop_fd.as_raw_fd();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let mut pfds = [
+                            libc::pollfd {
+                                fd: raw_fd,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                            libc::pollfd {
+                                fd: stop_raw,
+                                events: libc::POLLIN,
+                                revents: 0,
+                            },
+                        ];
+                        let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+                        if pr < 0 {
+                            let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                            if err != libc::EINTR {
+                                thread::sleep(Duration::from_millis(100));
+                            }
+                            continue;
+                        }
+                        if (pfds[1].revents & libc::POLLIN) != 0 {
+                            wds::stop_pdn_on_fd(&st.qrtr, raw_fd, packet_handle);
+                            break;
+                        }
+                        if (pfds[0].revents & libc::POLLIN) == 0 {
+                            continue;
+                        }
+                        let n = unsafe {
+                            libc::recv(
+                                raw_fd,
+                                buf.as_mut_ptr() as *mut libc::c_void,
+                                buf.len(),
+                                libc::MSG_DONTWAIT,
+                            )
+                        };
+                        if n < 7 {
+                            continue;
+                        }
+                        let pkt = &buf[..n as usize];
+                        let Ok(hdr) = QmiHeader::parse(pkt) else {
+                            continue;
+                        };
+                        if hdr.flags == 0x04 && hdr.msg_id == wds::IND_PKT_SRVC_STATUS {
+                            if let Ok(r) = TlvReader::from_packet(pkt) {
+                                // TLV 0x01 byte 0: 1 = DISCONNECTED, 2 = CONNECTED
+                                let conn_status = r.find(0x01).and_then(|v| v.first().copied());
+                                if conn_status == Some(1) {
+                                    info!(
+                                        "QMI WDS: modem disconnected PDN cid={cid} apn='{mon_apn}' if={mon_ifname}"
+                                    );
+                                    let (ind, list) = {
+                                        let mut s = st.slots[0].lock().unwrap();
+                                        s.wds_sessions.remove(&cid);
+                                        let list: Vec<SetupDataCallResult> = s
+                                            .wds_sessions
+                                            .iter()
+                                            .map(|(&c, se)| Self::build_call_result(c, se))
+                                            .collect();
+                                        (s.data_ind.clone(), list)
+                                    };
+                                    let _ = netlink::delete_link(&mon_ifname);
+                                    if let Some(cb_ind) = ind {
+                                        let _ = cb_ind.dataCallListChanged(
+                                            RadioIndicationType::UNSOLICITED,
+                                            &list,
+                                        );
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+        }
         Ok(())
     }
 

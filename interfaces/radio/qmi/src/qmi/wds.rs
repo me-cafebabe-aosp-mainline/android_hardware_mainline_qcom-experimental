@@ -19,6 +19,7 @@ const WDA_SET_DATA_FORMAT: u16 = 0x0020;
 const WDA_GET_DATA_FORMAT: u16 = 0x0021;
 const WDS_START_NETWORK: u16 = 0x0020;
 const WDS_STOP_NETWORK: u16 = 0x0021;
+pub const IND_PKT_SRVC_STATUS: u16 = 0x0022;
 const WDS_GET_PROFILE_LIST: u16 = 0x002A;
 const WDS_GET_PROFILE_SETTINGS: u16 = 0x002B;
 const WDS_GET_CURRENT_SETTINGS: u16 = 0x002D;
@@ -41,7 +42,8 @@ pub struct PdnSettings {
 
 #[allow(dead_code)]
 pub struct WdsSession {
-    pub fd: OwnedFd,
+    pub fd: Option<OwnedFd>,
+    pub stop_efd: Option<OwnedFd>,
     pub packet_handle: u32,
     pub mux_id: u8,
     pub ifname: String,
@@ -263,7 +265,8 @@ pub fn start_pdn(
     );
 
     Ok(WdsSession {
-        fd,
+        fd: Some(fd),
+        stop_efd: None,
         packet_handle,
         mux_id,
         ifname,
@@ -272,16 +275,31 @@ pub fn start_pdn(
     })
 }
 
-pub fn stop_pdn(qrtr: &QrtrTransport, session: &WdsSession) {
+pub fn stop_pdn_on_fd(qrtr: &QrtrTransport, raw_fd: libc::c_int, packet_handle: u32) {
     let mut w = TlvWriter::new();
-    w.put_u32(0x01, session.packet_handle);
+    w.put_u32(0x01, packet_handle);
     let _ = qrtr.send_recv_on_fd(
-        session.fd.as_raw_fd(),
+        raw_fd,
         ServiceId::Wds,
         WDS_STOP_NETWORK,
         w.as_slice(),
         Duration::from_secs(3),
     );
+}
+
+pub fn stop_pdn(qrtr: &QrtrTransport, session: &WdsSession) {
+    if let Some(efd) = session.stop_efd.as_ref() {
+        let val: u64 = 1;
+        let _ = unsafe {
+            libc::write(
+                efd.as_raw_fd(),
+                &val as *const u64 as *const libc::c_void,
+                std::mem::size_of::<u64>(),
+            )
+        };
+    } else if let Some(fd) = session.fd.as_ref() {
+        stop_pdn_on_fd(qrtr, fd.as_raw_fd(), session.packet_handle);
+    }
 }
 
 fn parse_ipv4_le(v: &[u8]) -> Option<Ipv4Addr> {
