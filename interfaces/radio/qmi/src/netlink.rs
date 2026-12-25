@@ -35,16 +35,16 @@ const RMNET_FLAGS_EGRESS_MAP_CKSUMV5: u32 = 0x0000_0020;
 pub struct ParentInterface {
     pub name: String,
     pub ifindex: u32,
-    pub ep_type: u32,  // 5 = PCIE, 2 = EMBEDDED/BAM
+    pub ep_type: u32,  // 3 = PCIE, 4 = EMBEDDED (QmiDataEndpointType)
     pub ep_iface: u32, // 4 = MHI_IP_HW0 on SDX55, 1 = IPA embedded
 }
 
 /// Auto-detects the Qualcomm raw-IP WWAN parent netdev from `/sys/class/net`.
 pub fn detect_parent_interface() -> Option<ParentInterface> {
     const CANDIDATES: &[(&str, u32, u32)] = &[
-        ("mhi_hwip0", 5, 4), // External MHI PCIe modem (SDX55/SDX65/SDX75)
-        ("rmnet_ipa0", 2, 1), // Internal SoC IPA modem
-        ("ipa0", 2, 1),
+        ("mhi_hwip0", 3, 4), // External MHI PCIe modem (SDX55/SDX65/SDX75)
+        ("rmnet_ipa0", 4, 1), // Internal SoC IPA modem
+        ("ipa0", 4, 1),
     ];
     for &(name, ep_type, ep_iface) in CANDIDATES {
         let path = format!("/sys/class/net/{name}/ifindex");

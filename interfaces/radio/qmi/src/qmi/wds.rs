@@ -9,15 +9,18 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
 
-use log::info;
+use log::{info, warn};
 
 use crate::netlink::ParentInterface;
-use crate::qmi::{le_u32, QmiError, ServiceId, TlvReader, TlvWriter};
+use crate::qmi::{le_u16, le_u32, QmiError, ServiceId, TlvReader, TlvWriter};
 use crate::qrtr::{open_qrtr_socket, QrtrTransport};
 
 const WDA_SET_DATA_FORMAT: u16 = 0x0020;
+const WDA_GET_DATA_FORMAT: u16 = 0x0021;
 const WDS_START_NETWORK: u16 = 0x0020;
 const WDS_STOP_NETWORK: u16 = 0x0021;
+const WDS_GET_PROFILE_LIST: u16 = 0x002A;
+const WDS_GET_PROFILE_SETTINGS: u16 = 0x002B;
 const WDS_GET_CURRENT_SETTINGS: u16 = 0x002D;
 const WDS_SET_CLIENT_IP_FAMILY_PREF: u16 = 0x004D;
 const WDS_BIND_MUX_DATA_PORT: u16 = 0x00A2;
@@ -47,18 +50,41 @@ pub struct WdsSession {
 }
 
 pub fn configure_wda_qmapv5(qrtr: &QrtrTransport, parent: &ParentInterface) -> Result<(), QmiError> {
+    let mut ep = [0u8; 8];
+    ep[0..4].copy_from_slice(&parent.ep_type.to_le_bytes());
+    ep[4..8].copy_from_slice(&parent.ep_iface.to_le_bytes());
+
+    // Check current WDA format first to avoid disrupting an already-configured link.
+    let mut g = TlvWriter::new();
+    g.put_tlv(0x10, &ep);
+    if let Ok(gresp) = qrtr.send_recv(
+        ServiceId::Wda,
+        WDA_GET_DATA_FORMAT,
+        g.as_slice(),
+        Duration::from_secs(2),
+    ) {
+        if let Ok(gr) = TlvReader::from_packet(&gresp) {
+            if gr.check_result().is_ok() {
+                let llp = gr.find(0x11).and_then(le_u32).unwrap_or(0);
+                let ul = gr.find(0x12).and_then(le_u32).unwrap_or(0);
+                let dl = gr.find(0x13).and_then(le_u32).unwrap_or(0);
+                if llp == 2 && ul == 9 && dl == 9 {
+                    info!("QMI WDA: already configured for RAW_IP + QMAPv5 on {}", parent.name);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     let mut w = TlvWriter::new();
     w.put_u32(0x11, 2); // Link layer protocol = RAW_IP (2)
     w.put_u32(0x12, 9); // UL aggregation = QMAPv5 (9)
     w.put_u32(0x13, 9); // DL aggregation = QMAPv5 (9)
     w.put_u32(0x15, 32); // DL max datagrams
-    w.put_u32(0x16, 16384); // DL max size
-    let mut ep = [0u8; 8];
-    ep[0..4].copy_from_slice(&parent.ep_type.to_le_bytes());
-    ep[4..8].copy_from_slice(&parent.ep_iface.to_le_bytes());
+    w.put_u32(0x16, 31744); // DL max size (32 KiB slab)
     w.put_tlv(0x17, &ep);
-    w.put_u32(0x1B, 16); // UL max datagrams
-    w.put_u32(0x1C, 8192); // UL max size
+    w.put_u32(0x1B, 32); // UL max datagrams
+    w.put_u32(0x1C, 16384); // UL max size
 
     let resp = qrtr.send_recv(
         ServiceId::Wda,
@@ -66,12 +92,73 @@ pub fn configure_wda_qmapv5(qrtr: &QrtrTransport, parent: &ParentInterface) -> R
         w.as_slice(),
         Duration::from_secs(3),
     )?;
-    TlvReader::from_packet(&resp)?.check_result()?;
+    if let Err(e) = TlvReader::from_packet(&resp)?.check_result() {
+        warn!("QMI WDA: set_data_format failed on {}: {:?}", parent.name, e);
+        return Err(e);
+    }
     info!(
         "QMI WDA: configured RAW_IP + QMAPv5 on {} (ep_type={} iface={})",
         parent.name, parent.ep_type, parent.ep_iface
     );
     Ok(())
+}
+
+/// Resolve an existing 3GPP profile index matching `apn` (case-insensitive).
+/// On 5G NR SA, passing the matching 3GPP profile index prevents secondary APNs
+/// (e.g. `ims`) from colliding with profile 1 (`INTERNAL_CALL_ALREADY_PRESENT`).
+fn find_3gpp_profile(qrtr: &QrtrTransport, apn: &str) -> Option<u8> {
+    if apn.is_empty() {
+        return None;
+    }
+    let mut pl = TlvWriter::new();
+    pl.put_u8(0x10, 0); // Profile type = 3GPP (0)
+    let resp = qrtr
+        .send_recv(
+            ServiceId::Wds,
+            WDS_GET_PROFILE_LIST,
+            pl.as_slice(),
+            Duration::from_secs(2),
+        )
+        .ok()?;
+    let r = TlvReader::from_packet(&resp).ok()?;
+    r.check_result().ok()?;
+    let list = r.find(0x01)?;
+    let count = *list.first()? as usize;
+    let mut off = 1usize;
+    for _ in 0..count {
+        if off + 3 > list.len() {
+            break;
+        }
+        let _ptype = list[off];
+        let pidx = list[off + 1];
+        let name_len = list[off + 2] as usize;
+        off += 3 + name_len;
+        if off > list.len() {
+            break;
+        }
+        let mut ps = TlvWriter::new();
+        ps.put_tlv(0x01, &[0u8, pidx]); // 3GPP + profile_index
+        if let Ok(sresp) = qrtr.send_recv(
+            ServiceId::Wds,
+            WDS_GET_PROFILE_SETTINGS,
+            ps.as_slice(),
+            Duration::from_secs(2),
+        ) {
+            if let Ok(sr) = TlvReader::from_packet(&sresp) {
+                if sr.check_result().is_ok() {
+                    if let Some(a) = sr.find(0x14) {
+                        let prof_apn = String::from_utf8_lossy(a)
+                            .trim_matches('\0')
+                            .to_string();
+                        if prof_apn.eq_ignore_ascii_case(apn) {
+                            return Some(pidx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn start_pdn(
@@ -84,7 +171,18 @@ pub fn start_pdn(
 ) -> Result<WdsSession, QmiError> {
     let fd = open_qrtr_socket()?;
 
-    // 1. Bind Mux Data Port on this persistent WDS client socket.
+    // 1. Set client IP family preference BEFORE binding mux data port.
+    let mut ipf = TlvWriter::new();
+    ipf.put_u8(0x01, ip_family);
+    let _ = qrtr.send_recv_on_fd(
+        fd.as_raw_fd(),
+        ServiceId::Wds,
+        WDS_SET_CLIENT_IP_FAMILY_PREF,
+        ipf.as_slice(),
+        Duration::from_secs(2),
+    );
+
+    // 2. Bind Mux Data Port on this persistent WDS client socket.
     let mut bind = TlvWriter::new();
     let mut ep = [0u8; 8];
     ep[0..4].copy_from_slice(&parent.ep_type.to_le_bytes());
@@ -99,25 +197,21 @@ pub fn start_pdn(
         bind.as_slice(),
         Duration::from_secs(3),
     )?;
-    TlvReader::from_packet(&r)?.check_result()?;
+    if let Err(e) = TlvReader::from_packet(&r)?.check_result() {
+        warn!("QMI WDS: bind_mux_data_port(mux={mux_id}) failed: {e:?}");
+        return Err(e);
+    }
 
-    // 1b. Set client IP family preference so GET_CURRENT_SETTINGS matches the PDN family.
-    let mut ipf = TlvWriter::new();
-    ipf.put_u8(0x01, ip_family);
-    let _ = qrtr.send_recv_on_fd(
-        fd.as_raw_fd(),
-        ServiceId::Wds,
-        WDS_SET_CLIENT_IP_FAMILY_PREF,
-        ipf.as_slice(),
-        Duration::from_secs(2),
-    );
-
-    // 2. Start Network Interface.
+    // 3. Start Network Interface (with matching 3GPP profile index when available).
+    let profile_idx = find_3gpp_profile(qrtr, apn);
     let mut start = TlvWriter::new();
     if !apn.is_empty() {
         start.put_tlv(0x14, apn.as_bytes());
     }
     start.put_u8(0x19, ip_family);
+    if let Some(pidx) = profile_idx {
+        start.put_u8(0x31, pidx);
+    }
     let r2 = qrtr.send_recv_on_fd(
         fd.as_raw_fd(),
         ServiceId::Wds,
@@ -126,16 +220,29 @@ pub fn start_pdn(
         Duration::from_secs(15),
     )?;
     let reader = TlvReader::from_packet(&r2)?;
-    reader.check_result()?;
+    if let Err(e) = reader.check_result() {
+        let cer = reader.find(0x10).and_then(le_u16);
+        let vcer = reader.find(0x11).and_then(|v| {
+            if v.len() >= 4 {
+                Some((le_u16(&v[0..2])?, le_u16(&v[2..4])?))
+            } else {
+                None
+            }
+        });
+        warn!(
+            "QMI WDS: start_network(apn='{apn}', ip={ip_family}, prof={profile_idx:?}) failed: {e:?} cer={cer:?} vcer={vcer:?}"
+        );
+        return Err(e);
+    }
     let packet_handle = reader
         .find(0x01)
         .and_then(le_u32)
         .ok_or(QmiError::Malformed("missing WDS packet handle TLV 0x01"))?;
 
-    // 3. Get Current Settings (IP, Gateway, DNS, MTU, P-CSCF TLV 0x2E).
+    // 4. Get Current Settings (IP, Gateway, DNS, MTU, P-CSCF TLV 0x2C/0x2E).
     let mut mask = TlvWriter::new();
-    // Request IPv4/IPv6 addr, gateway, DNS, MTU, P-CSCF (0x23318 | 0x00038818 -> 0x0007FFFF)
-    mask.put_u32(0x10, 0x0007_FFFF);
+    // IP_ADDR(0x100) | GW(0x200) | DNS(0x10) | APN(0x08) | PCSCF_ADDR(0x1000) | PCSCF_DOM(0x2000) | MTU(0x4000)
+    mask.put_u32(0x10, 0x0000_7318);
     let r3 = qrtr.send_recv_on_fd(
         fd.as_raw_fd(),
         ServiceId::Wds,
@@ -144,12 +251,15 @@ pub fn start_pdn(
         Duration::from_secs(3),
     )?;
     let sr = TlvReader::from_packet(&r3)?;
-    sr.check_result()?;
+    if let Err(e) = sr.check_result() {
+        warn!("QMI WDS: get_current_settings(apn='{apn}', ip={ip_family}) failed: {e:?}");
+        return Err(e);
+    }
     let settings = parse_current_settings(&sr);
 
     info!(
-        "QMI WDS: started PDN apn='{}' mux={} if={} handle=0x{:x} v4={:?} v6={:?} pcscf={:?}",
-        apn, mux_id, ifname, packet_handle, settings.ipv4_addr, settings.ipv6_addr, settings.pcscf
+        "QMI WDS: started PDN apn='{}' mux={} if={} prof={:?} handle=0x{:x} v4={:?} v6={:?} pcscf={:?}",
+        apn, mux_id, ifname, profile_idx, packet_handle, settings.ipv4_addr, settings.ipv6_addr, settings.pcscf
     );
 
     Ok(WdsSession {
