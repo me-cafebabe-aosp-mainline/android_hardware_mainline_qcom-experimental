@@ -215,8 +215,18 @@ fn encode_qmi_file_path(path_hex: &str, file_id: u16) -> Vec<u8> {
     bytes
 }
 
-fn put_session_and_file(w: &mut TlvWriter, session_type: u8, file_id: u16, path_hex: &str) {
-    w.put_tlv(0x01, &[session_type, 0x00]);
+fn put_session_and_file(
+    w: &mut TlvWriter,
+    session_type: u8,
+    aid: &[u8],
+    file_id: u16,
+    path_hex: &str,
+) {
+    let mut sess = Vec::with_capacity(2 + aid.len());
+    sess.push(session_type);
+    sess.push(aid.len() as u8);
+    sess.extend_from_slice(aid);
+    w.put_tlv(0x01, &sess);
     let path = encode_qmi_file_path(path_hex, file_id);
     let mut f = Vec::with_capacity(3 + path.len());
     f.extend_from_slice(&file_id.to_le_bytes());
@@ -236,8 +246,34 @@ pub fn sim_io(
     p3: u16,
     write_hex: &str,
 ) -> Result<SimIoResult, QmiError> {
+    sim_io_with_aid(
+        qrtr,
+        session_type,
+        &[],
+        command,
+        file_id,
+        path_hex,
+        p1,
+        p2,
+        p3,
+        write_hex,
+    )
+}
+
+pub fn sim_io_with_aid(
+    qrtr: &QrtrTransport,
+    session_type: u8,
+    aid: &[u8],
+    command: i32,
+    file_id: u16,
+    path_hex: &str,
+    p1: u16,
+    p2: u16,
+    p3: u16,
+    write_hex: &str,
+) -> Result<SimIoResult, QmiError> {
     let mut w = TlvWriter::new();
-    put_session_and_file(&mut w, session_type, file_id, path_hex);
+    put_session_and_file(&mut w, session_type, aid, file_id, path_hex);
 
     let msg_id = match command {
         176 => {

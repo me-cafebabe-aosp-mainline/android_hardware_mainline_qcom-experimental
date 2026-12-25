@@ -110,6 +110,7 @@ impl IRadioSim for RadioSimHal {
                             _ => AppStatusConst::APP_TYPE_UNKNOWN,
                         },
                         appState: match a.app_state {
+                            1 if a.app_type == 5 => AppStatusConst::APP_STATE_READY, // ISIM on SDX55
                             1 => AppStatusConst::APP_STATE_DETECTED,
                             2 => AppStatusConst::APP_STATE_PIN,
                             3 => AppStatusConst::APP_STATE_PUK,
@@ -185,9 +186,20 @@ impl IRadioSim for RadioSimHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        match uim::sim_io(
+        let is_isim = icc_io.aid.to_ascii_uppercase().starts_with("A0000000871004")
+            || matches!(icc_io.fileId, 0x6F02 | 0x6F03 | 0x6F04 | 0x6F09);
+        let session_type = if is_isim { 0x04 } else { self.session_type() };
+        let aid_bytes = if is_isim {
+            hex_decode(&icc_io.aid).unwrap_or_else(|| {
+                vec![0xA0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0x89]
+            })
+        } else {
+            Vec::new()
+        };
+        match uim::sim_io_with_aid(
             &self.state.qrtr,
-            self.session_type(),
+            session_type,
+            &aid_bytes,
             icc_io.command,
             icc_io.fileId as u16,
             &icc_io.path,
