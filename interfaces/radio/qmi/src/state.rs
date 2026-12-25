@@ -6,7 +6,7 @@
 //! Shared thread-safe modem state and background QRTR indication reactors.
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -25,7 +25,7 @@ use binder::Strong;
 use log::{info, warn};
 
 use crate::netlink::{detect_parent_interface, ParentInterface};
-use crate::qmi::{dms, ims, nas, voice, wds, wms, QmiHeader, ServiceId, TlvReader};
+use crate::qmi::{dms, ims, nas, uim, voice, wds, wms, QmiHeader, ServiceId, TlvReader};
 use crate::qrtr::{open_qrtr_socket, QrtrTransport};
 
 pub struct SlotState {
@@ -84,7 +84,7 @@ pub struct ModemState {
     pub wda_configured: Mutex<bool>,
     pub config_ind: Mutex<Option<Strong<dyn IRadioConfigIndication>>>,
     pub slots: [Mutex<SlotState>; 2],
-    nas_ind_fd: Mutex<Option<OwnedFd>>,
+    nas_wake_fd: Mutex<Option<OwnedFd>>,
 }
 
 impl ModemState {
@@ -98,7 +98,7 @@ impl ModemState {
                 Mutex::new(SlotState::default()),
                 Mutex::new(SlotState::default()),
             ],
-            nas_ind_fd: Mutex::new(None),
+            nas_wake_fd: Mutex::new(None),
         });
         Self::spawn_bootstrap_and_reactors(Arc::clone(&state));
         state
@@ -131,29 +131,56 @@ impl ModemState {
         }
     }
 
-    pub fn sync_nas_power_policy(&self, slot: usize) {
+    /// Notify the NAS indication reactor to re-apply the current power/filter policy
+    /// on its own QRTR socket (avoids calling `sendto` on a socket blocked in `recv`,
+    /// which deadlocks on `lock_sock` in Linux `af_qrtr`).
+    pub fn sync_nas_power_policy(&self, _slot: usize) {
+        let guard = self.nas_wake_fd.lock().unwrap();
+        if let Some(efd) = guard.as_ref() {
+            let val: u64 = 1;
+            let _ = unsafe {
+                libc::write(
+                    efd.as_raw_fd(),
+                    &val as *const u64 as *const libc::c_void,
+                    std::mem::size_of::<u64>(),
+                )
+            };
+        }
+    }
+
+    fn apply_nas_policy_on_fd(&self, fd: libc::c_int) {
         let (is_on, want_sys, want_sig, hyst_db) = {
-            let s = self.slots[slot].lock().unwrap();
+            let s = self.slots[0].lock().unwrap();
             let is_on = s.radio_state == RadioState::ON;
-            let want_sys = is_on && !s.low_data_expected && (s.indication_filter & 0x02 != 0) && s.location_updates;
+            let want_sys = is_on
+                && !s.low_data_expected
+                && (s.indication_filter & 0x02 != 0)
+                && s.location_updates;
             let want_sig = is_on && !s.low_data_expected && (s.indication_filter & 0x01 != 0);
-            let hyst = if s.power_save_mode && !s.charging_state { 6u16 } else { 3u16 };
+            let hyst = if s.power_save_mode && !s.charging_state {
+                6u16
+            } else {
+                3u16
+            };
             (is_on, want_sys, want_sig, hyst)
         };
-        let fd_guard = self.nas_ind_fd.lock().unwrap();
-        if let Some(fd) = fd_guard.as_ref() {
-            let reg_tlvs = nas::build_indication_register_tlvs(is_on, want_sys, want_sig);
+        let reg_tlvs = nas::build_indication_register_tlvs(is_on, want_sys, want_sig);
+        let _ = self
+            .qrtr
+            .send_on_fd(fd, ServiceId::Nas, nas::MSG_INDICATION_REGISTER, &reg_tlvs);
+        if want_sig {
+            let sig_tlvs = nas::build_config_signal_info_v2_tlvs(hyst_db);
             let _ = self
                 .qrtr
-                .send_on_fd(fd.as_raw_fd(), ServiceId::Nas, nas::MSG_INDICATION_REGISTER, &reg_tlvs);
-            if want_sig {
-                let sig_tlvs = nas::build_config_signal_info_v2_tlvs(hyst_db);
-                let _ = self.qrtr.send_on_fd(
-                    fd.as_raw_fd(),
-                    ServiceId::Nas,
-                    nas::MSG_CONFIG_SIGNAL_INFO_V2,
-                    &sig_tlvs,
-                );
+                .send_on_fd(fd, ServiceId::Nas, nas::MSG_CONFIG_SIGNAL_INFO_V2, &sig_tlvs);
+        }
+    }
+
+    pub fn notify_sim_status_changed(&self) {
+        for slot in 0..2 {
+            let ind = self.slots[slot].lock().unwrap().sim_ind.clone();
+            if let Some(cb) = ind {
+                let _ = cb.simStatusChanged(RadioIndicationType::UNSOLICITED);
             }
         }
     }
@@ -186,9 +213,11 @@ impl ModemState {
                 state.set_radio_state(1, initial_state);
 
                 Self::spawn_nas_reactor(Arc::clone(&state));
+                Self::spawn_uim_reactor(Arc::clone(&state));
                 Self::spawn_wms_reactor(Arc::clone(&state));
                 Self::spawn_voice_reactor(Arc::clone(&state));
                 state.sync_nas_power_policy(0);
+                state.notify_sim_status_changed();
             })
             .expect("spawn qmi-bootstrap");
     }
@@ -197,21 +226,65 @@ impl ModemState {
         let Ok(fd) = open_qrtr_socket() else {
             return;
         };
-        let raw_fd = fd.as_raw_fd();
-        *state.nas_ind_fd.lock().unwrap() = Some(fd);
+        let efd_raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if efd_raw < 0 {
+            warn!("eventfd() failed for NAS reactor");
+            return;
+        }
+        let wake_fd = unsafe { OwnedFd::from_raw_fd(efd_raw) };
+        let wake_raw = wake_fd.as_raw_fd();
+        *state.nas_wake_fd.lock().unwrap() = Some(wake_fd);
 
         thread::Builder::new()
             .name("qmi-nas-ind".into())
             .spawn(move || {
+                let raw_fd = fd.as_raw_fd();
+                state.apply_nas_policy_on_fd(raw_fd);
                 let mut buf = [0u8; 2048];
                 loop {
-                    let n = unsafe {
-                        libc::recv(raw_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0)
-                    };
-                    if n < 7 {
-                        if n < 0 {
+                    let mut pfds = [
+                        libc::pollfd {
+                            fd: raw_fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: wake_raw,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                    ];
+                    let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+                    if pr < 0 {
+                        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                        if err != libc::EINTR {
                             thread::sleep(Duration::from_millis(100));
                         }
+                        continue;
+                    }
+                    if (pfds[1].revents & libc::POLLIN) != 0 {
+                        let mut val: u64 = 0;
+                        let _ = unsafe {
+                            libc::read(
+                                wake_raw,
+                                &mut val as *mut u64 as *mut libc::c_void,
+                                std::mem::size_of::<u64>(),
+                            )
+                        };
+                        state.apply_nas_policy_on_fd(raw_fd);
+                    }
+                    if (pfds[0].revents & libc::POLLIN) == 0 {
+                        continue;
+                    }
+                    let n = unsafe {
+                        libc::recv(
+                            raw_fd,
+                            buf.as_mut_ptr() as *mut libc::c_void,
+                            buf.len(),
+                            libc::MSG_DONTWAIT,
+                        )
+                    };
+                    if n < 7 {
                         continue;
                     }
                     let pkt = &buf[..n as usize];
@@ -245,6 +318,50 @@ impl ModemState {
                 }
             })
             .expect("spawn qmi-nas-ind");
+    }
+
+    fn spawn_uim_reactor(state: Arc<Self>) {
+        let Ok(fd) = open_qrtr_socket() else {
+            return;
+        };
+        let tlvs = uim::build_event_reg_tlvs();
+        let _ = state.qrtr.send_on_fd(
+            fd.as_raw_fd(),
+            ServiceId::Uim,
+            uim::MSG_EVENT_REG,
+            &tlvs,
+        );
+
+        thread::Builder::new()
+            .name("qmi-uim-ind".into())
+            .spawn(move || {
+                let mut buf = [0u8; 2048];
+                loop {
+                    let n = unsafe {
+                        libc::recv(
+                            fd.as_raw_fd(),
+                            buf.as_mut_ptr() as *mut libc::c_void,
+                            buf.len(),
+                            0,
+                        )
+                    };
+                    if n < 7 {
+                        if n < 0 {
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                        continue;
+                    }
+                    let pkt = &buf[..n as usize];
+                    let Ok(hdr) = QmiHeader::parse(pkt) else {
+                        continue;
+                    };
+                    if hdr.flags == 0x04 && hdr.msg_id == uim::IND_STATUS_CHANGE {
+                        info!("QMI UIM: card/slot status changed indication");
+                        state.notify_sim_status_changed();
+                    }
+                }
+            })
+            .expect("spawn qmi-uim-ind");
     }
 
     fn spawn_wms_reactor(state: Arc<Self>) {

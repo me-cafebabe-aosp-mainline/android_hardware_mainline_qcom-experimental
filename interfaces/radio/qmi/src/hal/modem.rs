@@ -241,6 +241,9 @@ impl IRadioModem for RadioModemHal {
             self.state.sync_nas_power_policy(0);
         }
         let _ = cb.setRadioPowerResponse(&resp_ok(serial));
+        if self.slot == 0 && power_on {
+            self.state.notify_sim_status_changed();
+        }
         Ok(())
     }
 

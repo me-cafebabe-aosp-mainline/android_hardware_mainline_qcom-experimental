@@ -19,7 +19,9 @@ const MSG_SET_PIN_PROTECTION: u16 = 0x0025;
 const MSG_VERIFY_PIN: u16 = 0x0026;
 const MSG_UNBLOCK_PIN: u16 = 0x0027;
 const MSG_CHANGE_PIN: u16 = 0x0028;
+pub const MSG_EVENT_REG: u16 = 0x002E;
 const MSG_GET_CARD_STATUS: u16 = 0x002F;
+pub const IND_STATUS_CHANGE: u16 = 0x0032;
 const MSG_SEND_APDU: u16 = 0x003B;
 const MSG_LOGICAL_CHANNEL: u16 = 0x003F;
 const MSG_OPEN_LOGICAL_CHANNEL: u16 = 0x0042;
@@ -529,3 +531,12 @@ pub const PIN_OP_SET_PROTECTION: u16 = MSG_SET_PIN_PROTECTION;
 pub const PIN_OP_VERIFY: u16 = MSG_VERIFY_PIN;
 pub const PIN_OP_UNBLOCK: u16 = MSG_UNBLOCK_PIN;
 pub const PIN_OP_CHANGE: u16 = MSG_CHANGE_PIN;
+
+/// Build TLV payload for `QMI_UIM_EVENT_REG` (0x002E) subscribing to card status
+/// (bit 0) and slot status (bit 12) indications.
+pub fn build_event_reg_tlvs() -> Vec<u8> {
+    let mut w = TlvWriter::new();
+    // Event mask (TLV 0x01, u32): bit 0 = card status, bit 12 = slot status.
+    w.put_u32(0x01, 0x0000_1001);
+    w.as_slice().to_vec()
+}

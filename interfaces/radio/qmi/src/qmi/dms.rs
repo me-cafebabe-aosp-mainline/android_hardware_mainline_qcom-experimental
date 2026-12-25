@@ -67,15 +67,17 @@ pub fn get_baseband_version(qrtr: &QrtrTransport) -> Result<String, QmiError> {
     ) {
         if let Ok(r) = TlvReader::from_packet(&resp) {
             if r.check_result().is_ok() {
-                // TLV 0x10 contains NUL/newline-separated image versions; prefer MPSS.
+                // TLV 0x10 contains length-prefixed/NUL-separated image versions; extract MPSS.* substring.
                 if let Some(v) = r.find(0x10) {
                     let raw = String::from_utf8_lossy(v);
-                    if let Some(mpss) = raw
-                        .split(['\0', '\r', '\n'])
-                        .map(str::trim)
-                        .find(|s| s.starts_with("MPSS."))
-                    {
-                        return Ok(mpss.to_string());
+                    if let Some(pos) = raw.find("MPSS.") {
+                        let mpss: String = raw[pos..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_graphic())
+                            .collect();
+                        if !mpss.is_empty() {
+                            return Ok(mpss);
+                        }
                     }
                 }
             }
