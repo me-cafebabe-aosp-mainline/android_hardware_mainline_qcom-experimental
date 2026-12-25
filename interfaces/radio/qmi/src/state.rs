@@ -49,6 +49,7 @@ pub struct SlotState {
     pub data_ind: Option<Strong<dyn IRadioDataIndication>>,
     pub messaging_ind: Option<Strong<dyn IRadioMessagingIndication>>,
     pub voice_ind: Option<Strong<dyn IRadioVoiceIndication>>,
+    pub nas_wake_fd: Option<OwnedFd>,
 }
 
 impl Default for SlotState {
@@ -74,6 +75,7 @@ impl Default for SlotState {
             data_ind: None,
             messaging_ind: None,
             voice_ind: None,
+            nas_wake_fd: None,
         }
     }
 }
@@ -84,7 +86,6 @@ pub struct ModemState {
     pub wda_configured: Mutex<bool>,
     pub config_ind: Mutex<Option<Strong<dyn IRadioConfigIndication>>>,
     pub slots: [Mutex<SlotState>; 2],
-    nas_wake_fd: Mutex<Option<OwnedFd>>,
 }
 
 impl ModemState {
@@ -98,7 +99,6 @@ impl ModemState {
                 Mutex::new(SlotState::default()),
                 Mutex::new(SlotState::default()),
             ],
-            nas_wake_fd: Mutex::new(None),
         });
         Self::spawn_bootstrap_and_reactors(Arc::clone(&state));
         state
@@ -131,12 +131,12 @@ impl ModemState {
         }
     }
 
-    /// Notify the NAS indication reactor to re-apply the current power/filter policy
-    /// on its own QRTR socket (avoids calling `sendto` on a socket blocked in `recv`,
-    /// which deadlocks on `lock_sock` in Linux `af_qrtr`).
-    pub fn sync_nas_power_policy(&self, _slot: usize) {
-        let guard = self.nas_wake_fd.lock().unwrap();
-        if let Some(efd) = guard.as_ref() {
+    /// Notify the slot's NAS indication reactor to re-apply the current
+    /// power/filter policy on its own QRTR socket (avoids calling `sendto` on a
+    /// socket blocked in `recv`, which deadlocks on `lock_sock` in Linux `af_qrtr`).
+    pub fn sync_nas_power_policy(&self, slot: usize) {
+        let guard = self.slots[slot].lock().unwrap();
+        if let Some(efd) = guard.nas_wake_fd.as_ref() {
             let val: u64 = 1;
             let _ = unsafe {
                 libc::write(
@@ -148,9 +148,9 @@ impl ModemState {
         }
     }
 
-    fn apply_nas_policy_on_fd(&self, fd: libc::c_int) {
+    fn apply_nas_policy_on_fd(&self, slot: usize, fd: libc::c_int) {
         let (is_on, want_sys, want_sig, hyst_db) = {
-            let s = self.slots[0].lock().unwrap();
+            let s = self.slots[slot].lock().unwrap();
             let is_on = s.radio_state == RadioState::ON;
             let want_sys = is_on
                 && !s.low_data_expected
@@ -202,7 +202,8 @@ impl ModemState {
                 info!("Core QMI services online on QRTR; initializing modem state");
 
                 ims::disable_modem_ims(&state.qrtr);
-                let _ = wms::set_routes(&state.qrtr);
+                let _ = wms::set_routes(&state.qrtr, 0);
+                let _ = wms::set_routes(&state.qrtr, 1);
                 let _ = state.ensure_parent_and_wda();
 
                 let initial_state = match dms::get_operating_mode(&state.qrtr) {
@@ -212,34 +213,45 @@ impl ModemState {
                 state.set_radio_state(0, initial_state);
                 state.set_radio_state(1, initial_state);
 
-                Self::spawn_nas_reactor(Arc::clone(&state));
+                for slot in 0..2 {
+                    Self::spawn_nas_reactor(Arc::clone(&state), slot);
+                    Self::spawn_wms_reactor(Arc::clone(&state), slot);
+                    Self::spawn_voice_reactor(Arc::clone(&state), slot);
+                }
                 Self::spawn_uim_reactor(Arc::clone(&state));
-                Self::spawn_wms_reactor(Arc::clone(&state));
-                Self::spawn_voice_reactor(Arc::clone(&state));
                 state.sync_nas_power_policy(0);
+                state.sync_nas_power_policy(1);
                 state.notify_sim_status_changed();
             })
             .expect("spawn qmi-bootstrap");
     }
 
-    fn spawn_nas_reactor(state: Arc<Self>) {
+    fn spawn_nas_reactor(state: Arc<Self>, slot: usize) {
         let Ok(fd) = open_qrtr_socket() else {
             return;
         };
         let efd_raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         if efd_raw < 0 {
-            warn!("eventfd() failed for NAS reactor");
+            warn!("eventfd() failed for NAS reactor slot={slot}");
             return;
         }
         let wake_fd = unsafe { OwnedFd::from_raw_fd(efd_raw) };
         let wake_raw = wake_fd.as_raw_fd();
-        *state.nas_wake_fd.lock().unwrap() = Some(wake_fd);
+        state.slots[slot].lock().unwrap().nas_wake_fd = Some(wake_fd);
 
         thread::Builder::new()
-            .name("qmi-nas-ind".into())
+            .name(format!("qmi-nas-ind-{slot}"))
             .spawn(move || {
                 let raw_fd = fd.as_raw_fd();
-                state.apply_nas_policy_on_fd(raw_fd);
+                if let Err(e) = state.qrtr.bind_sub_u8_on_fd(
+                    raw_fd,
+                    ServiceId::Nas,
+                    nas::MSG_BIND_SUBSCRIPTION,
+                    slot,
+                ) {
+                    warn!("QMI NAS bind_subscription(slot={slot}) failed: {e:?}");
+                }
+                state.apply_nas_policy_on_fd(slot, raw_fd);
                 let mut buf = [0u8; 2048];
                 loop {
                     let mut pfds = [
@@ -271,7 +283,7 @@ impl ModemState {
                                 std::mem::size_of::<u64>(),
                             )
                         };
-                        state.apply_nas_policy_on_fd(raw_fd);
+                        state.apply_nas_policy_on_fd(slot, raw_fd);
                     }
                     if (pfds[0].revents & libc::POLLIN) == 0 {
                         continue;
@@ -296,7 +308,7 @@ impl ModemState {
                     }
                     match hdr.msg_id {
                         nas::MSG_GET_SERVING_SYSTEM | nas::IND_SYSTEM_INFO => {
-                            let ind = state.slots[0].lock().unwrap().network_ind.clone();
+                            let ind = state.slots[slot].lock().unwrap().network_ind.clone();
                             if let Some(cb) = ind {
                                 let _ = cb.networkStateChanged(RadioIndicationType::UNSOLICITED);
                             }
@@ -304,7 +316,7 @@ impl ModemState {
                         nas::IND_SIGNAL_INFO => {
                             if let Ok(r) = TlvReader::from_packet(pkt) {
                                 let sig = nas::parse_signal_tlvs(&r);
-                                let ind = state.slots[0].lock().unwrap().network_ind.clone();
+                                let ind = state.slots[slot].lock().unwrap().network_ind.clone();
                                 if let Some(cb) = ind {
                                     let _ = cb.currentSignalStrength(
                                         RadioIndicationType::UNSOLICITED,
@@ -364,10 +376,18 @@ impl ModemState {
             .expect("spawn qmi-uim-ind");
     }
 
-    fn spawn_wms_reactor(state: Arc<Self>) {
+    fn spawn_wms_reactor(state: Arc<Self>, slot: usize) {
         let Ok(fd) = open_qrtr_socket() else {
             return;
         };
+        if let Err(e) = state.qrtr.bind_sub_u8_on_fd(
+            fd.as_raw_fd(),
+            ServiceId::Wms,
+            wms::MSG_BIND_SUBSCRIPTION,
+            slot,
+        ) {
+            warn!("QMI WMS bind_subscription(slot={slot}) failed: {e:?}");
+        }
         let tlvs = wms::build_set_event_report_tlvs();
         let _ = state.qrtr.send_on_fd(
             fd.as_raw_fd(),
@@ -377,7 +397,7 @@ impl ModemState {
         );
 
         thread::Builder::new()
-            .name("qmi-wms-ind".into())
+            .name(format!("qmi-wms-ind-{slot}"))
             .spawn(move || {
                 let mut buf = [0u8; 2048];
                 loop {
@@ -403,7 +423,7 @@ impl ModemState {
                         if let Ok(r) = TlvReader::from_packet(pkt) {
                             if let Some(mt) = wms::parse_mt_sms_ind(&r) {
                                 let ind = {
-                                    let mut s = state.slots[0].lock().unwrap();
+                                    let mut s = state.slots[slot].lock().unwrap();
                                     s.last_mt_sms_txn = if mt.need_ack { Some(mt.txn_id) } else { None };
                                     s.messaging_ind.clone()
                                 };
@@ -418,10 +438,18 @@ impl ModemState {
             .expect("spawn qmi-wms-ind");
     }
 
-    fn spawn_voice_reactor(state: Arc<Self>) {
+    fn spawn_voice_reactor(state: Arc<Self>, slot: usize) {
         let Ok(fd) = open_qrtr_socket() else {
             return;
         };
+        if let Err(e) = state.qrtr.bind_sub_u8_on_fd(
+            fd.as_raw_fd(),
+            ServiceId::Voice,
+            voice::MSG_BIND_SUBSCRIPTION,
+            slot,
+        ) {
+            warn!("QMI VOICE bind_subscription(slot={slot}) failed: {e:?}");
+        }
         let tlvs = voice::build_indication_register_tlvs();
         let _ = state.qrtr.send_on_fd(
             fd.as_raw_fd(),
@@ -431,7 +459,7 @@ impl ModemState {
         );
 
         thread::Builder::new()
-            .name("qmi-voice-ind".into())
+            .name(format!("qmi-voice-ind-{slot}"))
             .spawn(move || {
                 let mut buf = [0u8; 1024];
                 loop {
@@ -454,7 +482,7 @@ impl ModemState {
                         continue;
                     };
                     if hdr.flags == 0x04 && hdr.msg_id == voice::IND_ALL_CALL_STATUS {
-                        let ind = state.slots[0].lock().unwrap().voice_ind.clone();
+                        let ind = state.slots[slot].lock().unwrap().voice_ind.clone();
                         if let Some(cb) = ind {
                             let _ = cb.callStateChanged(RadioIndicationType::UNSOLICITED);
                         }

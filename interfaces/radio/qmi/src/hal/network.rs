@@ -255,7 +255,7 @@ impl IRadioNetwork for RadioNetworkHal {
             s.network_ind = Some(radio_network_indication.clone());
             s.radio_state == RadioState::ON
         };
-        if is_on && self.slot == 0 {
+        if is_on {
             let _ = radio_network_indication.networkStateChanged(RadioIndicationType::UNSOLICITED);
         }
         Ok(())
@@ -265,14 +265,7 @@ impl IRadioNetwork for RadioNetworkHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getVoiceRegistrationStateResponse(
-                &resp_ok(serial),
-                &Self::to_reg_state_result(&RegInfo::default()),
-            );
-            return Ok(());
-        }
-        match nas::get_registration_info(&self.state.qrtr) {
+        match nas::get_registration_info(&self.state.qrtr, self.slot) {
             Ok(info) => {
                 let _ = cb.getVoiceRegistrationStateResponse(
                     &resp_ok(serial),
@@ -293,14 +286,7 @@ impl IRadioNetwork for RadioNetworkHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getDataRegistrationStateResponse(
-                &resp_ok(serial),
-                &Self::to_reg_state_result(&RegInfo::default()),
-            );
-            return Ok(());
-        }
-        match nas::get_registration_info(&self.state.qrtr) {
+        match nas::get_registration_info(&self.state.qrtr, self.slot) {
             Ok(info) => {
                 let _ = cb.getDataRegistrationStateResponse(
                     &resp_ok(serial),
@@ -321,11 +307,7 @@ impl IRadioNetwork for RadioNetworkHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getOperatorResponse(&resp_ok(serial), "", "", "");
-            return Ok(());
-        }
-        match nas::get_operator(&self.state.qrtr) {
+        match nas::get_operator(&self.state.qrtr, self.slot) {
             Ok(Some(op)) => {
                 let _ = cb.getOperatorResponse(
                     &resp_ok(serial),
@@ -353,11 +335,7 @@ impl IRadioNetwork for RadioNetworkHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getSignalStrengthResponse(&resp_ok(serial), &empty_signal_strength());
-            return Ok(());
-        }
-        match nas::get_signal_info(&self.state.qrtr) {
+        match nas::get_signal_info(&self.state.qrtr, self.slot) {
             Ok(sig) => {
                 let _ = cb.getSignalStrengthResponse(
                     &resp_ok(serial),
@@ -378,11 +356,7 @@ impl IRadioNetwork for RadioNetworkHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getNetworkSelectionModeResponse(&resp_ok(serial), false);
-            return Ok(());
-        }
-        match nas::get_network_selection_mode(&self.state.qrtr) {
+        match nas::get_network_selection_mode(&self.state.qrtr, self.slot) {
             Ok(manual) => {
                 let _ = cb.getNetworkSelectionModeResponse(&resp_ok(serial), manual);
             }
@@ -398,7 +372,7 @@ impl IRadioNetwork for RadioNetworkHal {
 
     fn setNetworkSelectionModeAutomatic(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match nas::initiate_network_register(&self.state.qrtr, None) {
+            let info = match nas::initiate_network_register(&self.state.qrtr, self.slot, None) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -423,6 +397,7 @@ impl IRadioNetwork for RadioNetworkHal {
             };
             let info = match nas::initiate_network_register(
                 &self.state.qrtr,
+                self.slot,
                 Some((operator_numeric, radio_if)),
             ) {
                 Ok(()) => resp_ok(serial),
@@ -449,36 +424,34 @@ impl IRadioNetwork for RadioNetworkHal {
             .lock()
             .unwrap()
             .allowed_network_types = bitmap;
-        if self.slot == 0 {
-            let gsm_mask = RadioAccessFamily::GPRS.0
-                | RadioAccessFamily::EDGE.0
-                | RadioAccessFamily::GSM.0;
-            let umts_mask = RadioAccessFamily::UMTS.0
-                | RadioAccessFamily::HSDPA.0
-                | RadioAccessFamily::HSUPA.0
-                | RadioAccessFamily::HSPA.0
-                | RadioAccessFamily::HSPAP.0;
-            let lte_mask = RadioAccessFamily::LTE.0 | RadioAccessFamily::LTE_CA.0;
-            let nr_mask = RadioAccessFamily::NR.0;
+        let gsm_mask = RadioAccessFamily::GPRS.0
+            | RadioAccessFamily::EDGE.0
+            | RadioAccessFamily::GSM.0;
+        let umts_mask = RadioAccessFamily::UMTS.0
+            | RadioAccessFamily::HSDPA.0
+            | RadioAccessFamily::HSUPA.0
+            | RadioAccessFamily::HSPA.0
+            | RadioAccessFamily::HSPAP.0;
+        let lte_mask = RadioAccessFamily::LTE.0 | RadioAccessFamily::LTE_CA.0;
+        let nr_mask = RadioAccessFamily::NR.0;
 
-            let mut mode_pref = 0u16;
-            if bitmap & gsm_mask != 0 {
-                mode_pref |= 0x0004; // GSM
-            }
-            if bitmap & umts_mask != 0 {
-                mode_pref |= 0x0008; // UMTS
-            }
-            if bitmap & lte_mask != 0 {
-                mode_pref |= 0x0010; // LTE
-            }
-            if bitmap & nr_mask != 0 {
-                mode_pref |= 0x0040; // NR5G
-            }
-            if mode_pref == 0 {
-                mode_pref = 0x005C;
-            }
-            let _ = nas::set_system_selection_preference(&self.state.qrtr, mode_pref);
+        let mut mode_pref = 0u16;
+        if bitmap & gsm_mask != 0 {
+            mode_pref |= 0x0004; // GSM
         }
+        if bitmap & umts_mask != 0 {
+            mode_pref |= 0x0008; // UMTS
+        }
+        if bitmap & lte_mask != 0 {
+            mode_pref |= 0x0010; // LTE
+        }
+        if bitmap & nr_mask != 0 {
+            mode_pref |= 0x0040; // NR5G
+        }
+        if mode_pref == 0 {
+            mode_pref = 0x005C;
+        }
+        let _ = nas::set_system_selection_preference(&self.state.qrtr, self.slot, mode_pref);
         if let Some(cb) = self.response() {
             let _ = cb.setAllowedNetworkTypesBitmapResponse(&resp_ok(serial));
         }
@@ -487,9 +460,7 @@ impl IRadioNetwork for RadioNetworkHal {
 
     fn setIndicationFilter(&self, serial: i32, filter: i32) -> BinderResult<()> {
         self.state.slots[self.slot].lock().unwrap().indication_filter = filter;
-        if self.slot == 0 {
-            self.state.sync_nas_power_policy(0);
-        }
+        self.state.sync_nas_power_policy(self.slot);
         if let Some(cb) = self.response() {
             let _ = cb.setIndicationFilterResponse(&resp_ok(serial));
         }
@@ -498,9 +469,7 @@ impl IRadioNetwork for RadioNetworkHal {
 
     fn setLocationUpdates(&self, serial: i32, enable: bool) -> BinderResult<()> {
         self.state.slots[self.slot].lock().unwrap().location_updates = enable;
-        if self.slot == 0 {
-            self.state.sync_nas_power_policy(0);
-        }
+        self.state.sync_nas_power_policy(self.slot);
         if let Some(cb) = self.response() {
             let _ = cb.setLocationUpdatesResponse(&resp_ok(serial));
         }
@@ -511,7 +480,7 @@ impl IRadioNetwork for RadioNetworkHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        let rat = nas::get_registration_info(&self.state.qrtr)
+        let rat = nas::get_registration_info(&self.state.qrtr, self.slot)
             .map(|r| match r.rat {
                 Rat::Nr5g => RadioTechnology::NR,
                 Rat::Lte => RadioTechnology::LTE,

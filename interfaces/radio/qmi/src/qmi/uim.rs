@@ -146,9 +146,18 @@ pub fn get_card_status(qrtr: &QrtrTransport, slot_idx: usize) -> Result<UimCardS
     if v.len() < 9 {
         return Err(QmiError::Malformed("short UIM card status"));
     }
+    // QMI_UIM_GET_CARD_STATUS TLV 0x10 header:
+    //   [0..2] index_gw_pri  (low byte = app_idx, high byte = card_idx)
+    //   [2..4] index_1x_pri
+    //   [4..6] index_gw_sec  (low byte = app_idx, high byte = card_idx)
+    //   [6..8] index_1x_sec
+    //   [8]    num_cards
     let gw_pri = le_u16(&v[0..2]).unwrap_or(0xFFFF);
-    let gw_pri_slot = (gw_pri & 0xFF) as usize;
-    let gw_pri_app = ((gw_pri >> 8) & 0xFF) as usize;
+    let gw_pri_app = (gw_pri & 0xFF) as usize;
+    let gw_pri_slot = ((gw_pri >> 8) & 0xFF) as usize;
+    let gw_sec = le_u16(&v[4..6]).unwrap_or(0xFFFF);
+    let gw_sec_app = (gw_sec & 0xFF) as usize;
+    let gw_sec_slot = ((gw_sec >> 8) & 0xFF) as usize;
     let num_cards = v[8] as usize;
     let mut off = 9usize;
 
@@ -192,6 +201,10 @@ pub fn get_card_status(qrtr: &QrtrTransport, slot_idx: usize) -> Result<UimCardS
         if c == slot_idx {
             let gw_app = if gw_pri != 0xFFFF && gw_pri_slot == c && gw_pri_app < apps.len() {
                 Some(gw_pri_app)
+            } else if gw_sec != 0xFFFF && gw_sec_slot == c && gw_sec_app < apps.len() {
+                Some(gw_sec_app)
+            } else if card_state == 1 {
+                apps.iter().position(|a| matches!(a.app_type, 1 | 2))
             } else {
                 None
             };

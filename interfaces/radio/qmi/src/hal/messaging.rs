@@ -61,7 +61,7 @@ impl IRadioMessaging for RadioMessagingHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        match wms::raw_send(&self.state.qrtr, &message.smscPdu, &message.pdu) {
+        match wms::raw_send(&self.state.qrtr, self.slot, &message.smscPdu, &message.pdu) {
             Ok(msg_ref) => {
                 let res = SendSmsResult {
                     messageRef: msg_ref,
@@ -84,7 +84,7 @@ impl IRadioMessaging for RadioMessagingHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        match wms::raw_send(&self.state.qrtr, &message.smscPdu, &message.pdu) {
+        match wms::raw_send(&self.state.qrtr, self.slot, &message.smscPdu, &message.pdu) {
             Ok(msg_ref) => {
                 let res = SendSmsResult {
                     messageRef: msg_ref,
@@ -108,7 +108,7 @@ impl IRadioMessaging for RadioMessagingHal {
             return Ok(());
         };
         if let Some(gsm) = message.gsmMessage.first() {
-            match wms::raw_send(&self.state.qrtr, &gsm.smscPdu, &gsm.pdu) {
+            match wms::raw_send(&self.state.qrtr, self.slot, &gsm.smscPdu, &gsm.pdu) {
                 Ok(msg_ref) => {
                     let res = SendSmsResult {
                         messageRef: msg_ref,
@@ -146,7 +146,7 @@ impl IRadioMessaging for RadioMessagingHal {
             .last_mt_sms_txn
             .take();
         if let Some(tid) = txn {
-            let _ = wms::send_ack(&self.state.qrtr, tid, success);
+            let _ = wms::send_ack(&self.state.qrtr, self.slot, tid, success);
         }
         if let Some(cb) = self.response() {
             let _ = cb.acknowledgeLastIncomingGsmSmsResponse(&resp_ok(serial));
@@ -166,7 +166,7 @@ impl IRadioMessaging for RadioMessagingHal {
             .last_mt_sms_txn
             .take();
         if let Some(tid) = txn {
-            let _ = wms::send_ack(&self.state.qrtr, tid, success);
+            let _ = wms::send_ack(&self.state.qrtr, self.slot, tid, success);
         }
         if let Some(cb) = self.response() {
             let _ = cb.acknowledgeIncomingGsmSmsWithPduResponse(&resp_ok(serial));
@@ -213,11 +213,7 @@ impl IRadioMessaging for RadioMessagingHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getSmscAddressResponse(&resp_err(serial, RadioError::SIM_ABSENT), "");
-            return Ok(());
-        }
-        match wms::get_smsc_address(&self.state.qrtr) {
+        match wms::get_smsc_address(&self.state.qrtr, self.slot) {
             Ok(smsc) => {
                 let _ = cb.getSmscAddressResponse(&resp_ok(serial), &smsc);
             }

@@ -16,6 +16,7 @@ const MSG_RAW_SEND: u16 = 0x0020;
 const MSG_SET_ROUTES: u16 = 0x0032;
 const MSG_GET_SMSC_ADDRESS: u16 = 0x0034;
 const MSG_SEND_ACK: u16 = 0x0037;
+pub const MSG_BIND_SUBSCRIPTION: u16 = 0x004C;
 
 pub struct MtSms {
     pub txn_id: u32,
@@ -29,9 +30,11 @@ pub fn build_set_event_report_tlvs() -> Vec<u8> {
     w.as_slice().to_vec()
 }
 
-pub fn get_smsc_address(qrtr: &QrtrTransport) -> Result<String, QmiError> {
-    let resp = qrtr.send_recv(
+pub fn get_smsc_address(qrtr: &QrtrTransport, slot: usize) -> Result<String, QmiError> {
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Wms,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_GET_SMSC_ADDRESS,
         &[],
         Duration::from_secs(2),
@@ -55,7 +58,7 @@ pub fn get_smsc_address(qrtr: &QrtrTransport) -> Result<String, QmiError> {
     }
 }
 
-pub fn set_routes(qrtr: &QrtrTransport) -> Result<(), QmiError> {
+pub fn set_routes(qrtr: &QrtrTransport, slot: usize) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     let mut routes = Vec::with_capacity(2 + 5 * 4);
     routes.extend_from_slice(&5u16.to_le_bytes());
@@ -64,8 +67,10 @@ pub fn set_routes(qrtr: &QrtrTransport) -> Result<(), QmiError> {
     }
     w.put_tlv(0x01, &routes);
     w.put_u8(0x10, 0x01); // Transfer Status Report = true
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Wms,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_SET_ROUTES,
         w.as_slice(),
         Duration::from_secs(2),
@@ -73,7 +78,12 @@ pub fn set_routes(qrtr: &QrtrTransport) -> Result<(), QmiError> {
     TlvReader::from_packet(&resp)?.check_result()
 }
 
-pub fn raw_send(qrtr: &QrtrTransport, smsc_hex: &str, pdu_hex: &str) -> Result<i32, QmiError> {
+pub fn raw_send(
+    qrtr: &QrtrTransport,
+    slot: usize,
+    smsc_hex: &str,
+    pdu_hex: &str,
+) -> Result<i32, QmiError> {
     let sc = if smsc_hex.is_empty() { "00" } else { smsc_hex };
     let mut raw = hex_decode(sc).ok_or(QmiError::Malformed("bad SMSC hex"))?;
     raw.extend_from_slice(&hex_decode(pdu_hex).ok_or(QmiError::Malformed("bad PDU hex"))?);
@@ -85,8 +95,10 @@ pub fn raw_send(qrtr: &QrtrTransport, smsc_hex: &str, pdu_hex: &str) -> Result<i
     body.extend_from_slice(&raw);
     w.put_tlv(0x01, &body);
 
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Wms,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_RAW_SEND,
         w.as_slice(),
         Duration::from_secs(15),
@@ -101,7 +113,12 @@ pub fn raw_send(qrtr: &QrtrTransport, smsc_hex: &str, pdu_hex: &str) -> Result<i
     Ok(msg_ref)
 }
 
-pub fn send_ack(qrtr: &QrtrTransport, txn_id: u32, success: bool) -> Result<(), QmiError> {
+pub fn send_ack(
+    qrtr: &QrtrTransport,
+    slot: usize,
+    txn_id: u32,
+    success: bool,
+) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     let mut info = [0u8; 6];
     info[0..4].copy_from_slice(&txn_id.to_le_bytes());
@@ -109,8 +126,10 @@ pub fn send_ack(qrtr: &QrtrTransport, txn_id: u32, success: bool) -> Result<(), 
     info[5] = u8::from(success);
     w.put_tlv(0x01, &info);
 
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Wms,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_SEND_ACK,
         w.as_slice(),
         Duration::from_secs(3),

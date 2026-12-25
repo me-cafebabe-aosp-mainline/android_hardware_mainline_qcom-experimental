@@ -58,11 +58,7 @@ impl IRadioVoice for RadioVoiceHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.getCurrentCallsResponse(&resp_ok(serial), &[]);
-            return Ok(());
-        }
-        match voice::get_all_call_info(&self.state.qrtr) {
+        match voice::get_all_call_info(&self.state.qrtr, self.slot) {
             Ok(list) => {
                 let calls: Vec<Call> = list
                     .into_iter()
@@ -103,7 +99,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn dial(&self, serial: i32, dial_info: &Dial) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            match voice::dial_call(&self.state.qrtr, &dial_info.address) {
+            match voice::dial_call(&self.state.qrtr, self.slot, &dial_info.address) {
                 Ok(()) => {
                     let _ = cb.dialResponse(&resp_ok(serial));
                 }
@@ -126,7 +122,7 @@ impl IRadioVoice for RadioVoiceHal {
         _is_testing: bool,
     ) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            match voice::dial_call(&self.state.qrtr, &dial_info.address) {
+            match voice::dial_call(&self.state.qrtr, self.slot, &dial_info.address) {
                 Ok(()) => {
                     let _ = cb.emergencyDialResponse(&resp_ok(serial));
                 }
@@ -140,7 +136,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn hangup(&self, serial: i32, gsm_index: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::end_call(&self.state.qrtr, gsm_index as u8) {
+            let info = match voice::end_call(&self.state.qrtr, self.slot, gsm_index as u8) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -151,7 +147,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn acceptCall(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::answer_call(&self.state.qrtr, 0) {
+            let info = match voice::answer_call(&self.state.qrtr, self.slot, 0) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -162,7 +158,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn rejectCall(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::manage_calls(&self.state.qrtr, 1, 0) {
+            let info = match voice::manage_calls(&self.state.qrtr, self.slot, 1, 0) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -173,7 +169,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn hangupWaitingOrBackground(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::manage_calls(&self.state.qrtr, 1, 0) {
+            let info = match voice::manage_calls(&self.state.qrtr, self.slot, 1, 0) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -184,7 +180,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn hangupForegroundResumeBackground(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::manage_calls(&self.state.qrtr, 2, 0) {
+            let info = match voice::manage_calls(&self.state.qrtr, self.slot, 2, 0) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -195,7 +191,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn switchWaitingOrHoldingAndActive(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::manage_calls(&self.state.qrtr, 3, 0) {
+            let info = match voice::manage_calls(&self.state.qrtr, self.slot, 3, 0) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -206,7 +202,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn conference(&self, serial: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::manage_calls(&self.state.qrtr, 5, 0) {
+            let info = match voice::manage_calls(&self.state.qrtr, self.slot, 5, 0) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -217,7 +213,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn separateConnection(&self, serial: i32, gsm_index: i32) -> BinderResult<()> {
         if let Some(cb) = self.response() {
-            let info = match voice::manage_calls(&self.state.qrtr, 6, gsm_index as u8) {
+            let info = match voice::manage_calls(&self.state.qrtr, self.slot, 6, gsm_index as u8) {
                 Ok(()) => resp_ok(serial),
                 Err(e) => resp_err(serial, qmi_to_radio_err(&e)),
             };
@@ -228,7 +224,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn sendDtmf(&self, serial: i32, s: &str) -> BinderResult<()> {
         if let Some(b) = s.as_bytes().first().copied() {
-            let _ = voice::burst_dtmf(&self.state.qrtr, b);
+            let _ = voice::burst_dtmf(&self.state.qrtr, self.slot, b);
         }
         if let Some(cb) = self.response() {
             let _ = cb.sendDtmfResponse(&resp_ok(serial));
@@ -238,7 +234,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn startDtmf(&self, serial: i32, s: &str) -> BinderResult<()> {
         if let Some(b) = s.as_bytes().first().copied() {
-            let _ = voice::burst_dtmf(&self.state.qrtr, b);
+            let _ = voice::burst_dtmf(&self.state.qrtr, self.slot, b);
         }
         if let Some(cb) = self.response() {
             let _ = cb.startDtmfResponse(&resp_ok(serial));
@@ -255,7 +251,7 @@ impl IRadioVoice for RadioVoiceHal {
 
     fn sendBurstDtmf(&self, serial: i32, dtmf: &str, _on: i32, _off: i32) -> BinderResult<()> {
         for &b in dtmf.as_bytes() {
-            let _ = voice::burst_dtmf(&self.state.qrtr, b);
+            let _ = voice::burst_dtmf(&self.state.qrtr, self.slot, b);
         }
         if let Some(cb) = self.response() {
             let _ = cb.sendBurstDtmfResponse(&resp_ok(serial));

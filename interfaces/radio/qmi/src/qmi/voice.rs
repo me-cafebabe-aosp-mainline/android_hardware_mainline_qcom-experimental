@@ -18,6 +18,7 @@ const MSG_BURST_DTMF: u16 = 0x0028;
 pub const IND_ALL_CALL_STATUS: u16 = 0x002E;
 const MSG_GET_ALL_CALL_INFO: u16 = 0x002F;
 const MSG_MANAGE_CALLS: u16 = 0x0031;
+pub const MSG_BIND_SUBSCRIPTION: u16 = 0x0044;
 
 #[derive(Clone, Debug)]
 pub struct VoiceCall {
@@ -36,9 +37,11 @@ pub fn build_indication_register_tlvs() -> Vec<u8> {
     w.as_slice().to_vec()
 }
 
-pub fn get_all_call_info(qrtr: &QrtrTransport) -> Result<Vec<VoiceCall>, QmiError> {
-    let resp = qrtr.send_recv(
+pub fn get_all_call_info(qrtr: &QrtrTransport, slot: usize) -> Result<Vec<VoiceCall>, QmiError> {
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Voice,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_GET_ALL_CALL_INFO,
         &[],
         Duration::from_secs(2),
@@ -104,11 +107,13 @@ pub fn get_all_call_info(qrtr: &QrtrTransport) -> Result<Vec<VoiceCall>, QmiErro
     Ok(calls)
 }
 
-pub fn dial_call(qrtr: &QrtrTransport, number: &str) -> Result<(), QmiError> {
+pub fn dial_call(qrtr: &QrtrTransport, slot: usize, number: &str) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     w.put_tlv(0x01, number.as_bytes());
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Voice,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_DIAL_CALL,
         w.as_slice(),
         Duration::from_secs(5),
@@ -116,11 +121,13 @@ pub fn dial_call(qrtr: &QrtrTransport, number: &str) -> Result<(), QmiError> {
     TlvReader::from_packet(&resp)?.check_result()
 }
 
-pub fn end_call(qrtr: &QrtrTransport, call_id: u8) -> Result<(), QmiError> {
+pub fn end_call(qrtr: &QrtrTransport, slot: usize, call_id: u8) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     w.put_u8(0x01, call_id);
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Voice,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_END_CALL,
         w.as_slice(),
         Duration::from_secs(3),
@@ -128,11 +135,11 @@ pub fn end_call(qrtr: &QrtrTransport, call_id: u8) -> Result<(), QmiError> {
     TlvReader::from_packet(&resp)?.check_result()
 }
 
-pub fn answer_call(qrtr: &QrtrTransport, call_id: u8) -> Result<(), QmiError> {
+pub fn answer_call(qrtr: &QrtrTransport, slot: usize, call_id: u8) -> Result<(), QmiError> {
     let target = if call_id != 0 {
         call_id
     } else {
-        get_all_call_info(qrtr)
+        get_all_call_info(qrtr, slot)
             .ok()
             .and_then(|list| {
                 list.into_iter()
@@ -143,8 +150,10 @@ pub fn answer_call(qrtr: &QrtrTransport, call_id: u8) -> Result<(), QmiError> {
     };
     let mut w = TlvWriter::new();
     w.put_u8(0x01, target);
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Voice,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_ANSWER_CALL,
         w.as_slice(),
         Duration::from_secs(3),
@@ -152,14 +161,21 @@ pub fn answer_call(qrtr: &QrtrTransport, call_id: u8) -> Result<(), QmiError> {
     TlvReader::from_packet(&resp)?.check_result()
 }
 
-pub fn manage_calls(qrtr: &QrtrTransport, sups_type: u8, call_id: u8) -> Result<(), QmiError> {
+pub fn manage_calls(
+    qrtr: &QrtrTransport,
+    slot: usize,
+    sups_type: u8,
+    call_id: u8,
+) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     w.put_u8(0x01, sups_type);
     if call_id > 0 {
         w.put_u8(0x10, call_id);
     }
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Voice,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_MANAGE_CALLS,
         w.as_slice(),
         Duration::from_secs(3),
@@ -167,11 +183,13 @@ pub fn manage_calls(qrtr: &QrtrTransport, sups_type: u8, call_id: u8) -> Result<
     TlvReader::from_packet(&resp)?.check_result()
 }
 
-pub fn burst_dtmf(qrtr: &QrtrTransport, digit: u8) -> Result<(), QmiError> {
+pub fn burst_dtmf(qrtr: &QrtrTransport, slot: usize, digit: u8) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     w.put_tlv(0x01, &[0xFF, 0x01, digit]);
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Voice,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_BURST_DTMF,
         w.as_slice(),
         Duration::from_secs(2),

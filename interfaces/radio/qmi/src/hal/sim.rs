@@ -53,6 +53,10 @@ impl RadioSimHal {
         if self.slot == 0 { 0x00 } else { 0x02 }
     }
 
+    fn non_provisioning_session_type(&self) -> u8 {
+        if self.slot == 0 { 0x04 } else { 0x05 }
+    }
+
     fn pin_state_from_qmi(st: u8) -> PinState {
         match st {
             1 => PinState::ENABLED_NOT_VERIFIED,
@@ -188,7 +192,11 @@ impl IRadioSim for RadioSimHal {
         };
         let is_isim = icc_io.aid.to_ascii_uppercase().starts_with("A0000000871004")
             || matches!(icc_io.fileId, 0x6F02 | 0x6F03 | 0x6F04 | 0x6F09);
-        let session_type = if is_isim { 0x04 } else { self.session_type() };
+        let session_type = if is_isim {
+            self.non_provisioning_session_type()
+        } else {
+            self.session_type()
+        };
         let aid_bytes = if is_isim {
             hex_decode(&icc_io.aid).unwrap_or_else(|| {
                 vec![0xA0, 0x00, 0x00, 0x00, 0x87, 0x10, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0x89]
@@ -391,7 +399,7 @@ impl IRadioSim for RadioSimHal {
         let sess_type = if aid_bytes.is_empty() {
             self.session_type()
         } else {
-            0x04 // non-provisioning slot 1 (ISIM)
+            self.non_provisioning_session_type()
         };
         match uim::authenticate(&self.state.qrtr, sess_type, &aid_bytes, qmi_ctx, &data) {
             Ok(res) => {

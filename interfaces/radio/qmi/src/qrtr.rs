@@ -141,6 +141,43 @@ impl QrtrTransport {
         self.send_recv_on_fd(fd.as_raw_fd(), svc, msg_id, tlvs, timeout)
     }
 
+    /// Bind a persistent QRTR socket to a DSDS subscription (`0 = primary`,
+    /// `1 = secondary`) using a service-specific `BIND_SUBSCRIPTION` message
+    /// whose TLV `0x01` is a `u8` subscription index.
+    pub fn bind_sub_u8_on_fd(
+        &self,
+        fd: libc::c_int,
+        svc: ServiceId,
+        bind_msg_id: u16,
+        sub: usize,
+    ) -> Result<(), QmiError> {
+        if sub == 0 {
+            return Ok(());
+        }
+        let tlv = [0x01u8, 0x01, 0x00, sub as u8];
+        let resp = self.send_recv_on_fd(fd, svc, bind_msg_id, &tlv, Duration::from_secs(2))?;
+        crate::qmi::TlvReader::from_packet(&resp)?.check_result()
+    }
+
+    /// Synchronous QMI request/response bound to a DSDS subscription (`0 = primary`,
+    /// `1 = secondary`) over an ephemeral QRTR socket.
+    pub fn send_recv_sub_u8(
+        &self,
+        svc: ServiceId,
+        bind_msg_id: u16,
+        sub: usize,
+        msg_id: u16,
+        tlvs: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, QmiError> {
+        if sub == 0 {
+            return self.send_recv(svc, msg_id, tlvs, timeout);
+        }
+        let fd = open_qrtr_socket()?;
+        self.bind_sub_u8_on_fd(fd.as_raw_fd(), svc, bind_msg_id, sub)?;
+        self.send_recv_on_fd(fd.as_raw_fd(), svc, msg_id, tlvs, timeout)
+    }
+
     /// Synchronous QMI request/response on a caller-owned persistent QRTR socket
     /// (required for stateful services such as WDS/IMS client bindings).
     pub fn send_recv_on_fd(

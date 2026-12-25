@@ -16,6 +16,7 @@ pub const MSG_GET_SERVING_SYSTEM: u16 = 0x0024;
 pub const MSG_GET_HOME_NETWORK: u16 = 0x0025;
 pub const MSG_SET_SYS_SEL_PREF: u16 = 0x0033;
 pub const MSG_GET_SYS_SEL_PREF: u16 = 0x0034;
+pub const MSG_BIND_SUBSCRIPTION: u16 = 0x0045;
 pub const MSG_GET_SYSTEM_INFO: u16 = 0x004D;
 pub const IND_SYSTEM_INFO: u16 = 0x004E;
 pub const MSG_GET_SIGNAL_INFO: u16 = 0x004F;
@@ -107,9 +108,11 @@ fn parse_sys_info_block(v: &[u8], has_tac16: bool, out: &mut RegInfo) {
     }
 }
 
-pub fn get_registration_info(qrtr: &QrtrTransport) -> Result<RegInfo, QmiError> {
-    let resp = qrtr.send_recv(
+pub fn get_registration_info(qrtr: &QrtrTransport, slot: usize) -> Result<RegInfo, QmiError> {
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_GET_SYSTEM_INFO,
         &[],
         Duration::from_secs(2),
@@ -163,8 +166,10 @@ pub fn get_registration_info(qrtr: &QrtrTransport) -> Result<RegInfo, QmiError> 
     }
 
     // Check Serving System for searching/denied states.
-    if let Ok(sresp) = qrtr.send_recv(
+    if let Ok(sresp) = qrtr.send_recv_sub_u8(
         ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_GET_SERVING_SYSTEM,
         &[],
         Duration::from_secs(2),
@@ -182,68 +187,64 @@ pub fn get_registration_info(qrtr: &QrtrTransport) -> Result<RegInfo, QmiError> 
     Ok(out)
 }
 
-pub fn get_operator(qrtr: &QrtrTransport) -> Result<Option<OperatorInfo>, QmiError> {
-    let resp = qrtr.send_recv(
-        ServiceId::Nas,
-        MSG_GET_SERVING_SYSTEM,
-        &[],
-        Duration::from_secs(2),
-    )?;
-    let r = TlvReader::from_packet(&resp)?;
-    r.check_result()?;
-
-    let reg_state = r.find(0x01).and_then(|v| v.first().copied()).unwrap_or(0);
-    if reg_state != 1 {
+pub fn get_operator(qrtr: &QrtrTransport, slot: usize) -> Result<Option<OperatorInfo>, QmiError> {
+    // Use subscription-aware QMI_NAS_GET_SYSTEM_INFO (0x004D) for the serving
+    // PLMN; legacy QMI_NAS_GET_SERVING_SYSTEM (0x0024) is not DSDS-aware on
+    // Qualcomm modems and always reports the primary subscription.
+    let reg = get_registration_info(qrtr, slot)?;
+    if !matches!(reg.reg_state, 1 | 5) || reg.mcc.is_empty() || reg.mnc.is_empty() {
         return Ok(None);
     }
-    let plmn = match r.find(0x12) {
-        Some(v) if v.len() >= 5 => v,
-        _ => return Ok(None),
-    };
-    let mcc = le_u16(&plmn[0..2]).unwrap_or(0);
-    let mnc = le_u16(&plmn[2..4]).unwrap_or(0);
-    let dlen = plmn[4] as usize;
-    let mut desc = if 5 + dlen <= plmn.len() && dlen > 0 {
-        String::from_utf8_lossy(&plmn[5..5 + dlen]).into_owned()
-    } else {
-        String::new()
-    };
-    let mut pcs_digit = r.find(0x27).and_then(|v| v.get(4).copied()).map(|b| b != 0);
+    let numeric = format!("{}{}", reg.mcc, reg.mnc);
+    let reg_mcc = reg.mcc.parse::<u16>().unwrap_or(0);
+    let reg_mnc = reg.mnc.parse::<u16>().unwrap_or(0);
+    let mut desc = String::new();
 
-    if desc.is_empty() {
-        if let Ok(hresp) = qrtr.send_recv(
-            ServiceId::Nas,
-            MSG_GET_HOME_NETWORK,
-            &[],
-            Duration::from_secs(2),
-        ) {
-            if let Ok(hr) = TlvReader::from_packet(&hresp) {
-                if let Some(hv) = hr.find(0x01) {
-                    if hv.len() >= 5 {
-                        let hmcc = le_u16(&hv[0..2]).unwrap_or(0);
-                        let hmnc = le_u16(&hv[2..4]).unwrap_or(0);
-                        let hlen = hv[4] as usize;
-                        if hmcc == mcc && hmnc == mnc && 5 + hlen <= hv.len() && hlen > 0 {
-                            desc = String::from_utf8_lossy(&hv[5..5 + hlen]).into_owned();
-                        }
+    if let Ok(hresp) = qrtr.send_recv_sub_u8(
+        ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
+        MSG_GET_HOME_NETWORK,
+        &[],
+        Duration::from_secs(2),
+    ) {
+        if let Ok(hr) = TlvReader::from_packet(&hresp) {
+            if let Some(hv) = hr.find(0x01) {
+                if hv.len() >= 5 {
+                    let hmcc = le_u16(&hv[0..2]).unwrap_or(0);
+                    let hmnc = le_u16(&hv[2..4]).unwrap_or(0);
+                    let hlen = hv[4] as usize;
+                    if hmcc == reg_mcc && hmnc == reg_mnc && 5 + hlen <= hv.len() && hlen > 0 {
+                        desc = String::from_utf8_lossy(&hv[5..5 + hlen]).into_owned();
                     }
-                }
-                if pcs_digit.is_none() {
-                    pcs_digit = hr.find(0x12).and_then(|v| v.get(1).copied()).map(|b| b != 0);
                 }
             }
         }
     }
 
-    let numeric = if pcs_digit.unwrap_or(mnc >= 100) {
-        format!("{mcc:03}{mnc:03}")
-    } else {
-        format!("{mcc:03}{mnc:02}")
-    };
-    let alpha = if desc.is_empty() { numeric.clone() } else { desc };
+    if desc.is_empty() && slot == 0 {
+        if let Ok(resp) = qrtr.send_recv(
+            ServiceId::Nas,
+            MSG_GET_SERVING_SYSTEM,
+            &[],
+            Duration::from_secs(2),
+        ) {
+            if let Ok(r) = TlvReader::from_packet(&resp) {
+                if let Some(plmn) = r.find(0x12).filter(|v| v.len() >= 5) {
+                    let mcc = le_u16(&plmn[0..2]).unwrap_or(0);
+                    let mnc = le_u16(&plmn[2..4]).unwrap_or(0);
+                    let dlen = plmn[4] as usize;
+                    if mcc == reg_mcc && mnc == reg_mnc && 5 + dlen <= plmn.len() && dlen > 0 {
+                        desc = String::from_utf8_lossy(&plmn[5..5 + dlen]).into_owned();
+                    }
+                }
+            }
+        }
+    }
+
     Ok(Some(OperatorInfo {
-        long_name: alpha.clone(),
-        short_name: alpha,
+        long_name: desc.clone(),
+        short_name: desc,
         numeric,
     }))
 }
@@ -282,9 +283,11 @@ pub fn parse_signal_tlvs(r: &TlvReader<'_>) -> SignalInfo {
     s
 }
 
-pub fn get_signal_info(qrtr: &QrtrTransport) -> Result<SignalInfo, QmiError> {
-    let resp = qrtr.send_recv(
+pub fn get_signal_info(qrtr: &QrtrTransport, slot: usize) -> Result<SignalInfo, QmiError> {
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_GET_SIGNAL_INFO,
         &[],
         Duration::from_secs(1),
@@ -294,9 +297,11 @@ pub fn get_signal_info(qrtr: &QrtrTransport) -> Result<SignalInfo, QmiError> {
     Ok(parse_signal_tlvs(&r))
 }
 
-pub fn get_network_selection_mode(qrtr: &QrtrTransport) -> Result<bool, QmiError> {
-    let resp = qrtr.send_recv(
+pub fn get_network_selection_mode(qrtr: &QrtrTransport, slot: usize) -> Result<bool, QmiError> {
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_GET_SYS_SEL_PREF,
         &[],
         Duration::from_secs(2),
@@ -308,6 +313,7 @@ pub fn get_network_selection_mode(qrtr: &QrtrTransport) -> Result<bool, QmiError
 
 pub fn initiate_network_register(
     qrtr: &QrtrTransport,
+    slot: usize,
     manual: Option<(&str, u8)>,
 ) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
@@ -328,8 +334,10 @@ pub fn initiate_network_register(
             w.put_u8(0x12, if mccmnc.len() == 6 { 1 } else { 0 });
         }
     }
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_INITIATE_NETWORK_REGISTER,
         w.as_slice(),
         Duration::from_secs(10),
@@ -343,13 +351,16 @@ pub fn initiate_network_register(
 
 pub fn set_system_selection_preference(
     qrtr: &QrtrTransport,
+    slot: usize,
     mode_pref: u16,
 ) -> Result<(), QmiError> {
     let mut w = TlvWriter::new();
     w.put_u16(0x11, mode_pref);
     w.put_u8(0x17, 0x01); // permanent
-    let resp = qrtr.send_recv(
+    let resp = qrtr.send_recv_sub_u8(
         ServiceId::Nas,
+        MSG_BIND_SUBSCRIPTION,
+        slot,
         MSG_SET_SYS_SEL_PREF,
         w.as_slice(),
         Duration::from_secs(3),

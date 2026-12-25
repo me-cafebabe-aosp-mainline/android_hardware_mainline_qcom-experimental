@@ -190,18 +190,19 @@ impl IRadioModem for RadioModemHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot == 0 {
-            if !power_on {
-                // Cleanly tear down active WDS sessions before going LPM.
-                let sessions: Vec<wds::WdsSession> = {
-                    let mut s = self.state.slots[0].lock().unwrap();
-                    s.wds_sessions.drain().map(|(_, v)| v).collect()
-                };
-                for sess in sessions {
-                    wds::stop_pdn(&self.state.qrtr, &sess);
-                    let _ = crate::netlink::delete_link(&sess.ifname);
-                }
+        if !power_on {
+            // Cleanly tear down active WDS sessions for this slot before powering off.
+            let sessions: Vec<wds::WdsSession> = {
+                let mut s = self.state.slots[self.slot].lock().unwrap();
+                s.wds_sessions.drain().map(|(_, v)| v).collect()
+            };
+            for sess in sessions {
+                wds::stop_pdn(&self.state.qrtr, &sess);
+                let _ = crate::netlink::delete_link(&sess.ifname);
             }
+        }
+        let other_on = self.state.slots[1 - self.slot].lock().unwrap().radio_state == RadioState::ON;
+        if power_on || !other_on {
             let target = if power_on {
                 dms::OPERATING_MODE_ONLINE
             } else {
@@ -227,7 +228,7 @@ impl IRadioModem for RadioModemHal {
                 let _ = cb.setRadioPowerResponse(&resp_err(serial, qmi_to_radio_err(&e)));
                 return Ok(());
             }
-            if power_on {
+            if power_on && self.slot == 0 {
                 ims::disable_modem_ims(&self.state.qrtr);
             }
         }
@@ -237,11 +238,9 @@ impl IRadioModem for RadioModemHal {
             RadioState::OFF
         };
         self.state.set_radio_state(self.slot, new_state);
-        if self.slot == 0 {
-            self.state.sync_nas_power_policy(0);
-        }
+        self.state.sync_nas_power_policy(self.slot);
         let _ = cb.setRadioPowerResponse(&resp_ok(serial));
-        if self.slot == 0 && power_on {
+        if power_on {
             self.state.notify_sim_status_changed();
         }
         Ok(())
@@ -273,9 +272,7 @@ impl IRadioModem for RadioModemHal {
                 _ => {}
             }
         }
-        if self.slot == 0 {
-            self.state.sync_nas_power_policy(0);
-        }
+        self.state.sync_nas_power_policy(self.slot);
         if let Some(cb) = self.response() {
             let _ = cb.sendDeviceStateResponse(&resp_ok(serial));
         }

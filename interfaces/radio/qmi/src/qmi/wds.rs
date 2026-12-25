@@ -112,14 +112,27 @@ pub fn configure_wda_qmapv5(qrtr: &QrtrTransport, parent: &ParentInterface) -> R
 /// Resolve an existing 3GPP profile index matching `apn` (case-insensitive).
 /// On 5G NR SA, passing the matching 3GPP profile index prevents secondary APNs
 /// (e.g. `ims`) from colliding with profile 1 (`INTERNAL_CALL_ALREADY_PRESENT`).
-fn find_3gpp_profile(qrtr: &QrtrTransport, apn: &str) -> Option<u8> {
+fn find_3gpp_profile(qrtr: &QrtrTransport, sub_id: u32, apn: &str) -> Option<u8> {
     if apn.is_empty() {
         return None;
+    }
+    let fd = open_qrtr_socket().ok()?;
+    if sub_id > 0 {
+        let mut sub = TlvWriter::new();
+        sub.put_u32(0x01, sub_id);
+        let _ = qrtr.send_recv_on_fd(
+            fd.as_raw_fd(),
+            ServiceId::Wds,
+            WDS_BIND_SUBSCRIPTION,
+            sub.as_slice(),
+            Duration::from_secs(2),
+        );
     }
     let mut pl = TlvWriter::new();
     pl.put_u8(0x10, 0); // Profile type = 3GPP (0)
     let resp = qrtr
-        .send_recv(
+        .send_recv_on_fd(
+            fd.as_raw_fd(),
             ServiceId::Wds,
             WDS_GET_PROFILE_LIST,
             pl.as_slice(),
@@ -144,7 +157,8 @@ fn find_3gpp_profile(qrtr: &QrtrTransport, apn: &str) -> Option<u8> {
         }
         let mut ps = TlvWriter::new();
         ps.put_tlv(0x01, &[0u8, pidx]); // 3GPP + profile_index
-        if let Ok(sresp) = qrtr.send_recv(
+        if let Ok(sresp) = qrtr.send_recv_on_fd(
+            fd.as_raw_fd(),
             ServiceId::Wds,
             WDS_GET_PROFILE_SETTINGS,
             ps.as_slice(),
@@ -292,7 +306,7 @@ pub fn start_pdn(
     want_v4: bool,
     want_v6: bool,
 ) -> Result<WdsSession, QmiError> {
-    let profile_idx = find_3gpp_profile(qrtr, apn);
+    let profile_idx = find_3gpp_profile(qrtr, sub_id, apn);
 
     let v6_res = if want_v6 {
         Some(start_pdn_family(qrtr, parent, sub_id, mux_id, apn, profile_idx, 6))
