@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::qmi::{hex_decode, le_u16, QmiError, ServiceId, TlvReader, TlvWriter};
+use crate::qmi::{hex_decode, le_u16, le_u32, QmiError, ServiceId, TlvReader, TlvWriter};
 use crate::qrtr::QrtrTransport;
 
 const MSG_READ_TRANSPARENT: u16 = 0x0020;
@@ -101,14 +101,20 @@ pub fn get_slots_status(qrtr: &QrtrTransport) -> Result<Vec<UimSlotInfo>, QmiErr
     let mut off = 1usize;
     let mut out = Vec::with_capacity(count);
     for idx in 0..count {
-        if off + 4 > v.len() {
+        // QMI_UIM_GET_SLOTS_STATUS (0x0047) TLV 0x10 per-slot layout:
+        //   physical_card_status: u32 (0=unknown, 1=absent, 2=present)
+        //   physical_slot_state:  u32 (0=inactive, 1=active)
+        //   logical_slot:         u8  (1-based)
+        //   iccid_len:            u8
+        //   iccid:                [u8; iccid_len]
+        if off + 10 > v.len() {
             break;
         }
-        let card_state = v[off];
-        let slot_state = v[off + 1];
-        let logical_slot = v[off + 2];
-        let iccid_len = v[off + 3] as usize;
-        off += 4;
+        let card_state = le_u32(&v[off..off + 4]).unwrap_or(0);
+        let slot_state = le_u32(&v[off + 4..off + 8]).unwrap_or(0);
+        let logical_slot = v[off + 8];
+        let iccid_len = v[off + 9] as usize;
+        off += 10;
         if off + iccid_len > v.len() {
             break;
         }
@@ -116,7 +122,7 @@ pub fn get_slots_status(qrtr: &QrtrTransport) -> Result<Vec<UimSlotInfo>, QmiErr
         off += iccid_len;
         out.push(UimSlotInfo {
             physical_slot: (idx + 1) as u8,
-            card_present: card_state == 1,
+            card_present: card_state == 2,
             slot_active: slot_state == 1,
             logical_slot: logical_slot.saturating_sub(1),
             iccid,
