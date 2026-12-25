@@ -14,6 +14,7 @@ pub const MSG_SET_EVENT_REPORT: u16 = 0x0001;
 pub const IND_EVENT_REPORT: u16 = 0x0001;
 const MSG_RAW_SEND: u16 = 0x0020;
 const MSG_SET_ROUTES: u16 = 0x0032;
+const MSG_GET_SMSC_ADDRESS: u16 = 0x0034;
 const MSG_SEND_ACK: u16 = 0x0037;
 
 pub struct MtSms {
@@ -26,6 +27,32 @@ pub fn build_set_event_report_tlvs() -> Vec<u8> {
     let mut w = TlvWriter::new();
     w.put_u8(0x10, 0x01); // New MT Message Indicator = true
     w.as_slice().to_vec()
+}
+
+pub fn get_smsc_address(qrtr: &QrtrTransport) -> Result<String, QmiError> {
+    let resp = qrtr.send_recv(
+        ServiceId::Wms,
+        MSG_GET_SMSC_ADDRESS,
+        &[],
+        Duration::from_secs(2),
+    )?;
+    let r = TlvReader::from_packet(&resp)?;
+    r.check_result()?;
+    // TLV 0x01: 3-byte ASCII type ("145" = international) + u8 len + ASCII digits
+    let v = r
+        .find(0x01)
+        .filter(|v| v.len() >= 4)
+        .ok_or(QmiError::Malformed("missing WMS SMSC address TLV 0x01"))?;
+    let addr_type = std::str::from_utf8(&v[0..3]).unwrap_or("");
+    let len = (v[3] as usize).min(v.len() - 4);
+    let digits = String::from_utf8_lossy(&v[4..4 + len])
+        .trim_matches('\0')
+        .to_string();
+    if addr_type == "145" && !digits.starts_with('+') {
+        Ok(format!("\"+{digits}\",145"))
+    } else {
+        Ok(format!("\"{digits}\",{}", if addr_type.is_empty() { "129" } else { addr_type }))
+    }
 }
 
 pub fn set_routes(qrtr: &QrtrTransport) -> Result<(), QmiError> {

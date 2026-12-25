@@ -210,8 +210,20 @@ impl IRadioMessaging for RadioMessagingHal {
     }
 
     fn getSmscAddress(&self, serial: i32) -> BinderResult<()> {
-        if let Some(cb) = self.response() {
-            let _ = cb.getSmscAddressResponse(&resp_err(serial, RadioError::REQUEST_NOT_SUPPORTED), "");
+        let Some(cb) = self.response() else {
+            return Ok(());
+        };
+        if self.slot != 0 {
+            let _ = cb.getSmscAddressResponse(&resp_err(serial, RadioError::SIM_ABSENT), "");
+            return Ok(());
+        }
+        match wms::get_smsc_address(&self.state.qrtr) {
+            Ok(smsc) => {
+                let _ = cb.getSmscAddressResponse(&resp_ok(serial), &smsc);
+            }
+            Err(e) => {
+                let _ = cb.getSmscAddressResponse(&resp_err(serial, qmi_to_radio_err(&e)), "");
+            }
         }
         Ok(())
     }
