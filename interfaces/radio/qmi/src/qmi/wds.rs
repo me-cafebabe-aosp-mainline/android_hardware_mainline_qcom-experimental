@@ -241,8 +241,8 @@ pub fn start_pdn(
 
     // 4. Get Current Settings (IP, Gateway, DNS, MTU, P-CSCF TLV 0x2C/0x2E).
     let mut mask = TlvWriter::new();
-    // IP_ADDR(0x100) | GW(0x200) | DNS(0x10) | APN(0x08) | PCSCF_ADDR(0x1000) | PCSCF_DOM(0x2000) | MTU(0x4000)
-    mask.put_u32(0x10, 0x0000_7318);
+    // APN(3)|DNS(4)|IP(8)|GW(9)|PCSCF_ADDR(10)|PCSCF_LIST(11)|PCSCF_DOM(12)|MTU(13) = 0x3F18
+    mask.put_u32(0x10, 0x0000_3F18);
     let r3 = qrtr.send_recv_on_fd(
         fd.as_raw_fd(),
         ServiceId::Wds,
