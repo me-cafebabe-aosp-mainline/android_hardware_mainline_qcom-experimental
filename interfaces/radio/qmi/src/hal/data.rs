@@ -210,6 +210,10 @@ impl IRadioData for RadioDataHal {
                 ) {
                     Ok(sess) => sess,
                     Err(e) => {
+                        warn!(
+                            "QMI WDS start_pdn failed for apn='{}' mux={}: {:?}",
+                            data_profile_info.apn, mux_id, e
+                        );
                         let _ = netlink::delete_link(&ifname);
                         let _ = cb.setupDataCallResponse(
                             &resp_err(serial, qmi_to_radio_err(&e)),

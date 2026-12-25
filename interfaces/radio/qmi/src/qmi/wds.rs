@@ -19,6 +19,7 @@ const WDA_SET_DATA_FORMAT: u16 = 0x0020;
 const WDS_START_NETWORK: u16 = 0x0020;
 const WDS_STOP_NETWORK: u16 = 0x0021;
 const WDS_GET_CURRENT_SETTINGS: u16 = 0x002D;
+const WDS_SET_CLIENT_IP_FAMILY_PREF: u16 = 0x004D;
 const WDS_BIND_MUX_DATA_PORT: u16 = 0x00A2;
 
 #[derive(Clone, Debug, Default)]
@@ -90,7 +91,7 @@ pub fn start_pdn(
     ep[4..8].copy_from_slice(&parent.ep_iface.to_le_bytes());
     bind.put_tlv(0x10, &ep);
     bind.put_u8(0x11, mux_id);
-    bind.put_u32(0x13, 0); // client type = default
+    bind.put_u32(0x13, 1); // QMI_WDS_CLIENT_TYPE_TETHERED = 1
     let r = qrtr.send_recv_on_fd(
         fd.as_raw_fd(),
         ServiceId::Wds,
@@ -99,6 +100,17 @@ pub fn start_pdn(
         Duration::from_secs(3),
     )?;
     TlvReader::from_packet(&r)?.check_result()?;
+
+    // 1b. Set client IP family preference so GET_CURRENT_SETTINGS matches the PDN family.
+    let mut ipf = TlvWriter::new();
+    ipf.put_u8(0x01, ip_family);
+    let _ = qrtr.send_recv_on_fd(
+        fd.as_raw_fd(),
+        ServiceId::Wds,
+        WDS_SET_CLIENT_IP_FAMILY_PREF,
+        ipf.as_slice(),
+        Duration::from_secs(2),
+    );
 
     // 2. Start Network Interface.
     let mut start = TlvWriter::new();
