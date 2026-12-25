@@ -1,0 +1,5 @@
+{
+    "name": "com.android.hardware.radio",
+    "supportsRebootlessUpdate": true,
+    "version": 1
+}

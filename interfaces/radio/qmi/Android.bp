@@ -1,0 +1,58 @@
+//
+// SPDX-FileCopyrightText: The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+rust_binary {
+    name: "android.hardware.radio-service.qmi",
+    relative_install_path: "hw",
+    vendor: true,
+    apex_available: ["com.android.hardware.radio.qmi"],
+    edition: "2021",
+    srcs: ["src/main.rs"],
+    rustlibs: [
+        "libbinder_rs",
+        "liblibc",
+        "liblog_rust",
+        "liblogger",
+        "android.hardware.radio-V5-rust",
+        "android.hardware.radio.config-V5-rust",
+        "android.hardware.radio.data-V5-rust",
+        "android.hardware.radio.messaging-V5-rust",
+        "android.hardware.radio.modem-V5-rust",
+        "android.hardware.radio.network-V5-rust",
+        "android.hardware.radio.sim-V5-rust",
+        "android.hardware.radio.voice-V5-rust",
+    ],
+    vintf_fragment_modules: ["android.hardware.radio-service.qmi.vintf"],
+    installable: false,
+}
+
+vintf_fragment {
+    name: "android.hardware.radio-service.qmi.vintf",
+    src: "radio-qmi.xml",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "android.hardware.radio-service.qmi.rc",
+    src: "radio-qmi.rc",
+    installable: false,
+}
+
+apex {
+    name: "com.android.hardware.radio.qmi",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    updatable: false,
+    soc_specific: true,
+    binaries: [
+        "android.hardware.radio-service.qmi",
+    ],
+    prebuilts: [
+        "android.hardware.radio-service.qmi.rc",
+    ],
+    overrides: ["rild"],
+}

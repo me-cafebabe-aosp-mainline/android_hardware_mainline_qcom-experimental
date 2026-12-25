@@ -1,0 +1,8 @@
+service vendor.radio-qmi /apex/com.android.hardware.radio/bin/hw/android.hardware.radio-service.qmi
+    class hal
+    user radio
+    group radio inet misc audio log readproc wakelock
+    capabilities BLOCK_SUSPEND NET_ADMIN NET_RAW
+
+on property:apex.com.android.hardware.radio.ready=true
+    start vendor.radio-qmi
