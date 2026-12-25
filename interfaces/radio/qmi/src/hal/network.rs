@@ -204,19 +204,36 @@ pub fn to_aidl_signal_strength(s: &SignalInfo) -> SignalStrength {
         let asu = ((rssi as i32 + 113) / 2).clamp(0, 31);
         ss.wcdma.signalStrength = asu;
     }
-    if let Some(rsrp) = s.lte_rsrp {
+    if let Some(rsrp) = s.lte_rsrp.filter(|&v| v > i16::MIN && v < 0) {
         ss.lte.signalStrength = s
             .lte_rssi
+            .filter(|&r| r > i8::MIN && r < 0)
             .map(|r| ((r as i32 + 113) / 2).clamp(0, 31))
             .unwrap_or(99);
-        ss.lte.rsrp = (-rsrp as i32).clamp(44, 140);
-        ss.lte.rsrq = s.lte_rsrq.map(|q| (-q as i32).clamp(3, 20)).unwrap_or(unavail);
-        ss.lte.rssnr = s.lte_snr.map(i32::from).unwrap_or(unavail);
+        ss.lte.rsrp = (-(rsrp as i32)).clamp(44, 140);
+        ss.lte.rsrq = s
+            .lte_rsrq
+            .filter(|&q| q > i8::MIN && q < 0)
+            .map(|q| (-(q as i32)).clamp(3, 20))
+            .unwrap_or(unavail);
+        ss.lte.rssnr = s
+            .lte_snr
+            .filter(|&sn| sn > i16::MIN)
+            .map(i32::from)
+            .unwrap_or(unavail);
     }
-    if let Some(rsrp) = s.nr_rsrp {
-        ss.nr.ssRsrp = (-rsrp as i32).clamp(44, 140);
-        ss.nr.ssRsrq = s.nr_rsrq.map(|q| (-q as i32).clamp(3, 20)).unwrap_or(unavail);
-        ss.nr.ssSinr = s.nr_snr.map(|sn| (sn as i32) / 10).unwrap_or(unavail);
+    if let Some(rsrp) = s.nr_rsrp.filter(|&v| v > i16::MIN && v < 0) {
+        ss.nr.ssRsrp = (-(rsrp as i32)).clamp(44, 140);
+        ss.nr.ssRsrq = s
+            .nr_rsrq
+            .filter(|&q| q > i16::MIN && q < 0)
+            .map(|q| (-(q as i32)).clamp(3, 20))
+            .unwrap_or(unavail);
+        ss.nr.ssSinr = s
+            .nr_snr
+            .filter(|&sn| sn > i16::MIN)
+            .map(|sn| (sn as i32) / 10)
+            .unwrap_or(unavail);
     }
     ss
 }
