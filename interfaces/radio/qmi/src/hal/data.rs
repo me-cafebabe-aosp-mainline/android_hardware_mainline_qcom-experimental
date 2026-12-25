@@ -5,6 +5,7 @@
 
 //! `android.hardware.radio.data.IRadioData` (AIDL v5) — in-process QMI WDA/WDS + RMNET.
 
+use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -153,14 +154,6 @@ impl IRadioData for RadioDataHal {
         let Some(cb) = self.response() else {
             return Ok(());
         };
-        if self.slot != 0 {
-            let _ = cb.setupDataCallResponse(
-                &resp_err(serial, RadioError::RADIO_NOT_AVAILABLE),
-                &SetupDataCallResult::default(),
-            );
-            return Ok(());
-        }
-
         let Some(parent) = self.state.ensure_parent_and_wda() else {
             warn!("No RMNET parent interface found for setupDataCall");
             let _ = cb.setupDataCallResponse(
@@ -170,10 +163,13 @@ impl IRadioData for RadioDataHal {
             return Ok(());
         };
 
+        let slot = self.slot;
         let (cid, mux_id, ifname) = {
-            let mut s = self.state.slots[0].lock().unwrap();
-            let cid = s.next_cid;
-            s.next_cid = if cid >= 8 { 1 } else { cid + 1 };
+            let mut s = self.state.slots[slot].lock().unwrap();
+            let base = if slot == 0 { 1 } else { 5 };
+            let local = ((s.next_cid - 1) % 4) + 1;
+            s.next_cid = if local >= 4 { 1 } else { local + 1 };
+            let cid = base + local - 1;
             let mux_id = cid as u8;
             let ifname = format!("rmnet_data{}", cid - 1);
             (cid, mux_id, ifname)
@@ -188,45 +184,28 @@ impl IRadioData for RadioDataHal {
             return Ok(());
         }
 
-        let ip_family = match data_profile_info.protocol {
-            PdpProtocolType::IP => 4,
-            _ => 6, // Prefer IPv6 (with fallback to IPv4 if needed)
+        let (want_v4, want_v6) = match data_profile_info.protocol {
+            PdpProtocolType::IP => (true, false),
+            PdpProtocolType::IPV6 => (false, true),
+            _ => (true, true), // True dual-stack IPV4V6 (IPv6 first, companion IPv4 if supported)
         };
 
         let sess = match wds::start_pdn(
             &self.state.qrtr,
             &parent,
+            slot as u32,
             mux_id,
             ifname.clone(),
             &data_profile_info.apn,
-            ip_family,
+            want_v4,
+            want_v6,
         ) {
             Ok(sess) => sess,
-            Err(_) if ip_family == 6 => {
-                match wds::start_pdn(
-                    &self.state.qrtr,
-                    &parent,
-                    mux_id,
-                    ifname.clone(),
-                    &data_profile_info.apn,
-                    4,
-                ) {
-                    Ok(sess) => sess,
-                    Err(e) => {
-                        warn!(
-                            "QMI WDS start_pdn failed for apn='{}' mux={}: {:?}",
-                            data_profile_info.apn, mux_id, e
-                        );
-                        let _ = netlink::delete_link(&ifname);
-                        let _ = cb.setupDataCallResponse(
-                            &resp_err(serial, qmi_to_radio_err(&e)),
-                            &SetupDataCallResult::default(),
-                        );
-                        return Ok(());
-                    }
-                }
-            }
             Err(e) => {
+                warn!(
+                    "QMI WDS start_pdn failed for slot={} apn='{}' mux={}: {:?}",
+                    slot, data_profile_info.apn, mux_id, e
+                );
                 let _ = netlink::delete_link(&ifname);
                 let _ = cb.setupDataCallResponse(
                     &resp_err(serial, qmi_to_radio_err(&e)),
@@ -267,7 +246,7 @@ impl IRadioData for RadioDataHal {
         let mon_ifname = sess.ifname.clone();
         let mon_apn = sess.apn.clone();
 
-        self.state.slots[0]
+        self.state.slots[slot]
             .lock()
             .unwrap()
             .wds_sessions
@@ -277,13 +256,29 @@ impl IRadioData for RadioDataHal {
 
         if let (Some(wds_fd), Some(stop_fd)) = (mon_fd, mon_stop) {
             let st = Arc::clone(&self.state);
+            let enable_dormancy =
+                !mon_apn.eq_ignore_ascii_case("ims") && !mon_apn.eq_ignore_ascii_case("sos");
             let _ = thread::Builder::new()
                 .name(format!("qmi-wds-{cid}"))
                 .spawn(move || {
                     let raw_fd = wds_fd.as_raw_fd();
                     let stop_raw = stop_fd.as_raw_fd();
                     let mut buf = [0u8; 1024];
+                    let mut last_bytes = read_iface_bytes(&mon_ifname);
+                    let mut idle_secs = 0u32;
+                    let mut had_traffic = false;
+                    let mut dormant_sent = false;
                     loop {
+                        let low_data = st.slots[slot].lock().unwrap().low_data_expected;
+                        let timeout_ms: libc::c_int = if !enable_dormancy {
+                            -1
+                        } else if dormant_sent {
+                            if low_data { 60_000 } else { 30_000 }
+                        } else if low_data {
+                            3_000
+                        } else {
+                            15_000
+                        };
                         let mut pfds = [
                             libc::pollfd {
                                 fd: raw_fd,
@@ -296,7 +291,27 @@ impl IRadioData for RadioDataHal {
                                 revents: 0,
                             },
                         ];
-                        let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+                        let pr = unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout_ms) };
+                        if pr == 0 {
+                            // Idle timeout: evaluate fast dormancy (QMI_WDS_GO_DORMANT).
+                            let cur = read_iface_bytes(&mon_ifname);
+                            if cur != last_bytes {
+                                last_bytes = cur;
+                                idle_secs = 0;
+                                had_traffic = true;
+                                dormant_sent = false;
+                            } else if had_traffic && !dormant_sent {
+                                idle_secs += (timeout_ms / 1000) as u32;
+                                let threshold = if low_data { 3 } else { 15 };
+                                if idle_secs >= threshold {
+                                    wds::go_dormant_on_fd(&st.qrtr, raw_fd);
+                                    dormant_sent = true;
+                                    had_traffic = false;
+                                    idle_secs = 0;
+                                }
+                            }
+                            continue;
+                        }
                         if pr < 0 {
                             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
                             if err != libc::EINTR {
@@ -332,10 +347,10 @@ impl IRadioData for RadioDataHal {
                                 let conn_status = r.find(0x01).and_then(|v| v.first().copied());
                                 if conn_status == Some(1) {
                                     info!(
-                                        "QMI WDS: modem disconnected PDN cid={cid} apn='{mon_apn}' if={mon_ifname}"
+                                        "QMI WDS: modem disconnected PDN slot={slot} cid={cid} apn='{mon_apn}' if={mon_ifname}"
                                     );
                                     let (ind, list) = {
-                                        let mut s = st.slots[0].lock().unwrap();
+                                        let mut s = st.slots[slot].lock().unwrap();
                                         s.wds_sessions.remove(&cid);
                                         let list: Vec<SetupDataCallResult> = s
                                             .wds_sessions
@@ -517,4 +532,16 @@ impl IRadioData for RadioDataHal {
     fn responseAcknowledgement(&self) -> BinderResult<()> {
         Ok(())
     }
+}
+
+fn read_iface_bytes(ifname: &str) -> u64 {
+    let rx: u64 = fs::read_to_string(format!("/sys/class/net/{ifname}/statistics/rx_bytes"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let tx: u64 = fs::read_to_string(format!("/sys/class/net/{ifname}/statistics/tx_bytes"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    rx.saturating_add(tx)
 }

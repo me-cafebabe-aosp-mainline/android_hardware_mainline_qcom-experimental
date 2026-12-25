@@ -20,11 +20,13 @@ const WDA_GET_DATA_FORMAT: u16 = 0x0021;
 const WDS_START_NETWORK: u16 = 0x0020;
 const WDS_STOP_NETWORK: u16 = 0x0021;
 pub const IND_PKT_SRVC_STATUS: u16 = 0x0022;
+const WDS_GO_DORMANT: u16 = 0x0025;
 const WDS_GET_PROFILE_LIST: u16 = 0x002A;
 const WDS_GET_PROFILE_SETTINGS: u16 = 0x002B;
 const WDS_GET_CURRENT_SETTINGS: u16 = 0x002D;
 const WDS_SET_CLIENT_IP_FAMILY_PREF: u16 = 0x004D;
 const WDS_BIND_MUX_DATA_PORT: u16 = 0x00A2;
+const WDS_BIND_SUBSCRIPTION: u16 = 0x00AF;
 
 #[derive(Clone, Debug, Default)]
 pub struct PdnSettings {
@@ -43,8 +45,10 @@ pub struct PdnSettings {
 #[allow(dead_code)]
 pub struct WdsSession {
     pub fd: Option<OwnedFd>,
+    pub aux_fd: Option<OwnedFd>,
     pub stop_efd: Option<OwnedFd>,
     pub packet_handle: u32,
+    pub aux_packet_handle: Option<u32>,
     pub mux_id: u8,
     pub ifname: String,
     pub apn: String,
@@ -163,15 +167,29 @@ fn find_3gpp_profile(qrtr: &QrtrTransport, apn: &str) -> Option<u8> {
     None
 }
 
-pub fn start_pdn(
+fn start_pdn_family(
     qrtr: &QrtrTransport,
     parent: &ParentInterface,
+    sub_id: u32,
     mux_id: u8,
-    ifname: String,
     apn: &str,
+    profile_idx: Option<u8>,
     ip_family: u8, // 4 = IPv4, 6 = IPv6
-) -> Result<WdsSession, QmiError> {
+) -> Result<(OwnedFd, u32, PdnSettings), QmiError> {
     let fd = open_qrtr_socket()?;
+
+    // 0. Bind subscription (DSDS: 0 = primary, 1 = secondary).
+    if sub_id > 0 {
+        let mut sub = TlvWriter::new();
+        sub.put_u32(0x01, sub_id);
+        let _ = qrtr.send_recv_on_fd(
+            fd.as_raw_fd(),
+            ServiceId::Wds,
+            WDS_BIND_SUBSCRIPTION,
+            sub.as_slice(),
+            Duration::from_secs(2),
+        );
+    }
 
     // 1. Set client IP family preference BEFORE binding mux data port.
     let mut ipf = TlvWriter::new();
@@ -205,7 +223,6 @@ pub fn start_pdn(
     }
 
     // 3. Start Network Interface (with matching 3GPP profile index when available).
-    let profile_idx = find_3gpp_profile(qrtr, apn);
     let mut start = TlvWriter::new();
     if !apn.is_empty() {
         start.put_tlv(0x14, apn.as_bytes());
@@ -258,21 +275,86 @@ pub fn start_pdn(
         return Err(e);
     }
     let settings = parse_current_settings(&sr);
+    Ok((fd, packet_handle, settings))
+}
+
+/// Starts a single-stack (`IP` or `IPV6`) or true dual-stack (`IPV4V6`) PDN
+/// session on `mux_id`. For `IPV4V6`, IPv6 is brought up first (avoiding modem
+/// CLAT interference on IPv6-only 5G SA networks) and IPv4 is brought up on a
+/// companion WDS client bound to the same `mux_id` when supported by the carrier.
+pub fn start_pdn(
+    qrtr: &QrtrTransport,
+    parent: &ParentInterface,
+    sub_id: u32,
+    mux_id: u8,
+    ifname: String,
+    apn: &str,
+    want_v4: bool,
+    want_v6: bool,
+) -> Result<WdsSession, QmiError> {
+    let profile_idx = find_3gpp_profile(qrtr, apn);
+
+    let v6_res = if want_v6 {
+        Some(start_pdn_family(qrtr, parent, sub_id, mux_id, apn, profile_idx, 6))
+    } else {
+        None
+    };
+
+    let v4_res = if want_v4 {
+        Some(start_pdn_family(qrtr, parent, sub_id, mux_id, apn, profile_idx, 4))
+    } else {
+        None
+    };
+
+    let (fd, packet_handle, aux_fd, aux_packet_handle, settings) = match (v6_res, v4_res) {
+        (Some(Ok((fd6, h6, mut s6))), Some(Ok((fd4, h4, s4)))) => {
+            s6.ipv4_addr = s4.ipv4_addr;
+            s6.ipv4_prefix = s4.ipv4_prefix;
+            s6.ipv4_gw = s4.ipv4_gw;
+            s6.ipv4_dns = s4.ipv4_dns;
+            for p in s4.pcscf {
+                if !s6.pcscf.contains(&p) {
+                    s6.pcscf.push(p);
+                }
+            }
+            if s4.mtu > 0 && (s6.mtu == 0 || s4.mtu < s6.mtu) {
+                s6.mtu = s4.mtu;
+            }
+            (fd6, h6, Some(fd4), Some(h4), s6)
+        }
+        (Some(Ok((fd6, h6, s6))), _) => (fd6, h6, None, None, s6),
+        (_, Some(Ok((fd4, h4, s4)))) => (fd4, h4, None, None, s4),
+        (Some(Err(e)), _) => return Err(e),
+        (_, Some(Err(e))) => return Err(e),
+        (None, None) => return Err(QmiError::Malformed("neither IPv4 nor IPv6 requested")),
+    };
 
     info!(
-        "QMI WDS: started PDN apn='{}' mux={} if={} prof={:?} handle=0x{:x} v4={:?} v6={:?} pcscf={:?}",
-        apn, mux_id, ifname, profile_idx, packet_handle, settings.ipv4_addr, settings.ipv6_addr, settings.pcscf
+        "QMI WDS: started PDN sub={} apn='{}' mux={} if={} prof={:?} handle=0x{:x} aux={:?} v4={:?} v6={:?} pcscf={:?}",
+        sub_id, apn, mux_id, ifname, profile_idx, packet_handle, aux_packet_handle, settings.ipv4_addr, settings.ipv6_addr, settings.pcscf
     );
 
     Ok(WdsSession {
         fd: Some(fd),
+        aux_fd,
         stop_efd: None,
         packet_handle,
+        aux_packet_handle,
         mux_id,
         ifname,
         apn: apn.to_string(),
         settings,
     })
+}
+
+pub fn go_dormant_on_fd(qrtr: &QrtrTransport, raw_fd: libc::c_int) {
+    let _ = qrtr.send_recv_on_fd(
+        raw_fd,
+        ServiceId::Wds,
+        WDS_GO_DORMANT,
+        &[],
+        Duration::from_secs(2),
+    );
 }
 
 pub fn stop_pdn_on_fd(qrtr: &QrtrTransport, raw_fd: libc::c_int, packet_handle: u32) {
@@ -299,6 +381,9 @@ pub fn stop_pdn(qrtr: &QrtrTransport, session: &WdsSession) {
         };
     } else if let Some(fd) = session.fd.as_ref() {
         stop_pdn_on_fd(qrtr, fd.as_raw_fd(), session.packet_handle);
+    }
+    if let (Some(afd), Some(ah)) = (session.aux_fd.as_ref(), session.aux_packet_handle) {
+        stop_pdn_on_fd(qrtr, afd.as_raw_fd(), ah);
     }
 }
 
