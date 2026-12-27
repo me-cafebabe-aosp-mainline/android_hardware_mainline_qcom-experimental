@@ -5,10 +5,9 @@
 
 //! Linux QRTR (`AF_QIPCRTR`) service discovery and QMI datagram transport.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,34 +50,9 @@ struct RegistryState {
     services: HashMap<u32, QrtrEndpoint>,
 }
 
-struct ThreadQrtrCache {
-    generation: u32,
-    unbound: Option<OwnedFd>,
-    bound: HashMap<(u32, usize), OwnedFd>,
-}
-
-impl ThreadQrtrCache {
-    fn sync_generation(&mut self, gen: u32) {
-        if self.generation != gen {
-            self.unbound = None;
-            self.bound.clear();
-            self.generation = gen;
-        }
-    }
-}
-
-thread_local! {
-    static THREAD_QRTR_CACHE: RefCell<ThreadQrtrCache> = RefCell::new(ThreadQrtrCache {
-        generation: 0,
-        unbound: None,
-        bound: HashMap::new(),
-    });
-}
-
 /// Shared QRTR transport managing dynamic service discovery and QMI RPCs.
 pub struct QrtrTransport {
     registry: Arc<(Mutex<RegistryState>, Condvar)>,
-    generation: Arc<AtomicU32>,
     txn: AtomicU16,
 }
 
@@ -109,17 +83,14 @@ impl QrtrTransport {
             Condvar::new(),
         ));
         let reg_clone = Arc::clone(&registry);
-        let generation = Arc::new(AtomicU32::new(0));
-        let gen_clone = Arc::clone(&generation);
 
         thread::Builder::new()
             .name("qrtr-ctrl".into())
-            .spawn(move || ctrl_loop(ctrl_fd, reg_clone, gen_clone))
+            .spawn(move || ctrl_loop(ctrl_fd, reg_clone))
             .map_err(|_| QmiError::Transport(libc::EAGAIN))?;
 
         Ok(Arc::new(Self {
             registry,
-            generation,
             txn: AtomicU16::new(1),
         }))
     }
@@ -158,7 +129,7 @@ impl QrtrTransport {
         }
     }
 
-    /// Synchronous QMI request/response using a lock-free thread-local QRTR socket.
+    /// Synchronous QMI request/response over an ephemeral QRTR socket.
     pub fn send_recv(
         &self,
         svc: ServiceId,
@@ -166,26 +137,8 @@ impl QrtrTransport {
         tlvs: &[u8],
         timeout: Duration,
     ) -> Result<Vec<u8>, QmiError> {
-        let gen = self.generation.load(Ordering::Acquire);
-        let fd = THREAD_QRTR_CACHE.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.sync_generation(gen);
-            cache.unbound.take()
-        });
-        let fd = match fd {
-            Some(f) => f,
-            None => open_qrtr_socket()?,
-        };
-        let res = self.send_recv_on_fd(fd.as_raw_fd(), svc, msg_id, tlvs, timeout);
-        if res.is_ok() && self.generation.load(Ordering::Acquire) == gen {
-            THREAD_QRTR_CACHE.with(|cell| {
-                let mut cache = cell.borrow_mut();
-                if cache.generation == gen {
-                    cache.unbound = Some(fd);
-                }
-            });
-        }
-        res
+        let fd = open_qrtr_socket()?;
+        self.send_recv_on_fd(fd.as_raw_fd(), svc, msg_id, tlvs, timeout)
     }
 
     /// Bind a persistent QRTR socket to a DSDS subscription (`0 = primary`,
@@ -207,7 +160,7 @@ impl QrtrTransport {
     }
 
     /// Synchronous QMI request/response bound to a DSDS subscription (`0 = primary`,
-    /// `1 = secondary`) using a lock-free thread-local pre-bound QRTR socket.
+    /// `1 = secondary`) over an ephemeral QRTR socket.
     pub fn send_recv_sub_u8(
         &self,
         svc: ServiceId,
@@ -220,31 +173,9 @@ impl QrtrTransport {
         if sub == 0 {
             return self.send_recv(svc, msg_id, tlvs, timeout);
         }
-        let gen = self.generation.load(Ordering::Acquire);
-        let key = (svc as u32, sub);
-        let cached = THREAD_QRTR_CACHE.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.sync_generation(gen);
-            cache.bound.remove(&key)
-        });
-        let fd = match cached {
-            Some(f) => f,
-            None => {
-                let f = open_qrtr_socket()?;
-                self.bind_sub_u8_on_fd(f.as_raw_fd(), svc, bind_msg_id, sub)?;
-                f
-            }
-        };
-        let res = self.send_recv_on_fd(fd.as_raw_fd(), svc, msg_id, tlvs, timeout);
-        if res.is_ok() && self.generation.load(Ordering::Acquire) == gen {
-            THREAD_QRTR_CACHE.with(|cell| {
-                let mut cache = cell.borrow_mut();
-                if cache.generation == gen {
-                    cache.bound.insert(key, fd);
-                }
-            });
-        }
-        res
+        let fd = open_qrtr_socket()?;
+        self.bind_sub_u8_on_fd(fd.as_raw_fd(), svc, bind_msg_id, sub)?;
+        self.send_recv_on_fd(fd.as_raw_fd(), svc, msg_id, tlvs, timeout)
     }
 
     /// Synchronous QMI request/response on a caller-owned persistent QRTR socket
@@ -274,7 +205,7 @@ impl QrtrTransport {
         send_raw(fd, &dst, &pkt)?;
 
         let deadline = Instant::now() + timeout;
-        let mut buf = [0u8; 4096];
+        let mut buf = vec![0u8; 4096];
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {
@@ -310,7 +241,8 @@ impl QrtrTransport {
             }
             let hdr = QmiHeader::parse(&buf[..n])?;
             if hdr.flags == 0x02 && hdr.txn_id == txn && hdr.msg_id == msg_id {
-                return Ok(buf[..n].to_vec());
+                buf.truncate(n);
+                return Ok(buf);
             }
         }
     }
@@ -396,11 +328,7 @@ fn as_bytes<T: Sized>(v: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, std::mem::size_of::<T>()) }
 }
 
-fn ctrl_loop(
-    ctrl_fd: OwnedFd,
-    registry: Arc<(Mutex<RegistryState>, Condvar)>,
-    generation: Arc<AtomicU32>,
-) {
+fn ctrl_loop(ctrl_fd: OwnedFd, registry: Arc<(Mutex<RegistryState>, Condvar)>) {
     let mut buf = [0u8; 256];
     loop {
         let n = unsafe {
@@ -455,7 +383,6 @@ fn ctrl_loop(
                     .unwrap_or(false)
                 {
                     guard.services.remove(&service);
-                    generation.fetch_add(1, Ordering::Release);
                     if matches!(service, 1 | 2 | 3 | 5 | 9 | 11 | 18 | 26) {
                         warn!("QRTR service {service} offline (node={node} port={port})");
                     }
