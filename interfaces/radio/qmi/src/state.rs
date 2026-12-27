@@ -149,22 +149,21 @@ impl ModemState {
     }
 
     fn apply_nas_policy_on_fd(&self, slot: usize, fd: libc::c_int) {
-        let (is_on, want_sys, want_sig, hyst_db) = {
+        let (want_serving, want_sys, want_sig, hyst_db) = {
             let s = self.slots[slot].lock().unwrap();
             let is_on = s.radio_state == RadioState::ON;
-            let want_sys = is_on
-                && !s.low_data_expected
-                && (s.indication_filter & 0x02 != 0)
-                && s.location_updates;
+            let want_serving =
+                is_on && !s.low_data_expected && (s.indication_filter & 0x02 != 0);
+            let want_sys = want_serving && s.location_updates;
             let want_sig = is_on && !s.low_data_expected && (s.indication_filter & 0x01 != 0);
             let hyst = if s.power_save_mode && !s.charging_state {
                 6u16
             } else {
                 3u16
             };
-            (is_on, want_sys, want_sig, hyst)
+            (want_serving, want_sys, want_sig, hyst)
         };
-        let reg_tlvs = nas::build_indication_register_tlvs(is_on, want_sys, want_sig);
+        let reg_tlvs = nas::build_indication_register_tlvs(want_serving, want_sys, want_sig);
         let _ = self
             .qrtr
             .send_on_fd(fd, ServiceId::Nas, nas::MSG_INDICATION_REGISTER, &reg_tlvs);
