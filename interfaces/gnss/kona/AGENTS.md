@@ -1,4 +1,4 @@
-# AGENTS.md - hardware/mainline/qcom/gnss
+# AGENTS.md - hardware/mainline/qcom-experimental/interfaces/gnss/kona
 
 Read this file before editing the Qualcomm QMI LOC GNSS HAL.
 

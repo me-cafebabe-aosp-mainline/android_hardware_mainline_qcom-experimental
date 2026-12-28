@@ -1,4 +1,4 @@
-# AGENTS.md - hardware/mainline/qcom/radio
+# AGENTS.md - hardware/mainline/qcom-experimental/interfaces/radio/qmi
 
 Read this file before editing the Qualcomm Pure-QMI AIDL v5 Radio HAL.
 

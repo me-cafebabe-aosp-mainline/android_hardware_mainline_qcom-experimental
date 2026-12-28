@@ -27,4 +27,4 @@ with zero AT-port, Cuttlefish, or ModemManager dependencies.
 ## Packaging
 Select via `TARGET_RADIO_HAL := qmi` in `device/mainline/qcom-common/optional/`
 (or add `com.android.hardware.radio.qmi` to `PRODUCT_PACKAGES` with
-`hardware/mainline/qcom` in `PRODUCT_SOONG_NAMESPACES`).
+`hardware/mainline/qcom-experimental` in `PRODUCT_SOONG_NAMESPACES`).
