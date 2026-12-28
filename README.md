@@ -4,7 +4,7 @@ Experimental mainline Qualcomm HALs for Android.
 
 ## Layout
 
-- `interfaces/gnss/kona`: QMI LOC helper (`kona-gnss`) and GNSS AIDL HAL (`android.hardware.gnss-service.kona`) over QRTR.
+- `interfaces/gnss/kona`: QMI LOC helper (`kona-gnss`) and GNSS AIDL HAL (`android.hardware.gnss-service.kona`) over QRTR. Note that `kona` is the codename of SM8250 SoC.
 - `interfaces/radio/qmi`: Clean-sheet Pure-QMI AIDL v5 Radio HAL (`com.android.hardware.radio.qmi` vendor APEX) in Rust over QRTR.
 
 ## Integration

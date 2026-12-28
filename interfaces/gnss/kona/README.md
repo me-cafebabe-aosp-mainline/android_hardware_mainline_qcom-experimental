@@ -4,6 +4,8 @@ QMI LOC helper (`kona-gnss`) and Android GNSS AIDL HAL
 (`android.hardware.gnss-service.kona`) talking to Qualcomm modems over QRTR
 via `libqmi-glib` and `libqrtr-glib`.
 
+Note that `kona` is the codename of SM8250 SoC.
+
 ## Packaging
 
 Add `kona-gnss` and `android.hardware.gnss-service.kona` to `PRODUCT_PACKAGES`
