@@ -6,6 +6,7 @@
 cc_binary {
     name: "kona-gnss",
     vendor: true,
+    installable: false,
     srcs: ["gnss.c"],
     cflags: [
         "-DHAVE_CONFIG_H",
@@ -30,8 +31,7 @@ cc_binary {
     name: "android.hardware.gnss-service.kona",
     relative_install_path: "hw",
     vendor: true,
-    init_rc: ["hal/android.hardware.gnss-service.kona.rc"],
-    vintf_fragments: ["hal/android.hardware.gnss-service.kona.xml"],
+    installable: false,
     cflags: [
         "-Wall",
         "-Wextra",
@@ -40,6 +40,7 @@ cc_binary {
         "gnss_use_latest_hal_aidl_ndk_shared",
     ],
     shared_libs: [
+        "libapexsupport",
         "libbase",
         "libcutils",
         "libbinder_ndk",
@@ -56,5 +57,42 @@ cc_binary {
     srcs: ["hal/*.cpp"],
     static_libs: [
         "android.hardware.gnss@common-default-lib",
+    ],
+}
+
+prebuilt_etc {
+    name: "android.hardware.gnss-service.kona.rc",
+    vendor: true,
+    src: "hal/android.hardware.gnss-service.kona.rc",
+    installable: false,
+}
+
+prebuilt_etc {
+    name: "android.hardware.gnss-service.kona.xml",
+    vendor: true,
+    src: "hal/android.hardware.gnss-service.kona.xml",
+    sub_dir: "vintf",
+    installable: false,
+}
+
+// The APEX manifest keeps the name "com.android.hardware.gnss" so that this
+// module can be installed as an alternative implementation of the default
+// GNSS APEX (multi-install APEX).
+apex {
+    name: "com.android.hardware.gnss.kona",
+    manifest: "apex_manifest.json",
+    file_contexts: "file_contexts",
+    key: "com.android.hardware.key",
+    certificate: ":com.android.hardware.certificate",
+    updatable: false,
+    vendor: true,
+
+    binaries: [
+        "kona-gnss",
+        "android.hardware.gnss-service.kona",
+    ],
+    prebuilts: [
+        "android.hardware.gnss-service.kona.rc",
+        "android.hardware.gnss-service.kona.xml",
     ],
 }

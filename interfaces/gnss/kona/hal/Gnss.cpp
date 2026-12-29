@@ -46,6 +46,7 @@
 #include "GnssNavigationMessageInterface.h"
 #include "GnssPsds.h"
 #include "GnssVisibilityControl.h"
+#include "HelperPath.h"
 #include "MeasurementCorrectionsInterface.h"
 #include "Utils.h"
 
@@ -54,8 +55,6 @@ using ::android::hardware::gnss::common::Utils;
 
 using ndk::ScopedAStatus;
 using GnssSvInfo = IGnssCallback::GnssSvInfo;
-
-constexpr char kHelperPath[] = "/vendor/bin/kona-gnss";
 
 std::shared_ptr<IGnssCallback> Gnss::sGnssCallback = nullptr;
 
@@ -161,13 +160,13 @@ bool Gnss::startHelper() {
     }
     if (pid == 0) {
         dup2(fds[1], STDOUT_FILENO);
-        execl(kHelperPath, kHelperPath, "--interval", intervalArg.c_str(), (char*)nullptr);
+        execl(HelperPath(), HelperPath(), "--interval", intervalArg.c_str(), (char*)nullptr);
         _exit(127);
     }
     ::close(fds[1]);
     mHelperPid = pid;
     mHelperFd = fds[0];
-    ALOGI("startHelper: spawned %s --interval %s (pid=%d)", kHelperPath, intervalArg.c_str(),
+    ALOGI("startHelper: spawned %s --interval %s (pid=%d)", HelperPath(), intervalArg.c_str(),
           (int)pid);
     return true;
 }
@@ -175,7 +174,7 @@ bool Gnss::startHelper() {
 void Gnss::stopHelper() {
     std::lock_guard<std::mutex> lock(mHelperMutex);
     if (mHelperPid > 0) {
-        ALOGI("stopHelper: stopping %s (pid=%d)", kHelperPath, (int)mHelperPid);
+        ALOGI("stopHelper: stopping %s (pid=%d)", HelperPath(), (int)mHelperPid);
         kill(mHelperPid, SIGTERM);
         waitpid(mHelperPid, nullptr, 0);
         mHelperPid = -1;
@@ -205,12 +204,12 @@ void Gnss::runHelperOneShot(std::vector<std::string> args) {
             dup2(fds[1], STDERR_FILENO);
             std::vector<char*> argv;
             argv.reserve(args.size() + 2);
-            argv.push_back(const_cast<char*>(kHelperPath));
+            argv.push_back(const_cast<char*>(HelperPath()));
             for (const auto& a : args) {
                 argv.push_back(const_cast<char*>(a.c_str()));
             }
             argv.push_back(nullptr);
-            execv(kHelperPath, argv.data());
+            execv(HelperPath(), argv.data());
             _exit(127);
         }
         ::close(fds[1]);
@@ -529,7 +528,7 @@ ScopedAStatus Gnss::start() {
     }
     GnssPsds::requestPsds(PsdsType::LONG_TERM);
     if (mHelperPid < 0 && !startHelper()) {
-        ALOGE("failed to start %s", kHelperPath);
+        ALOGE("failed to start %s", HelperPath());
         return ScopedAStatus::fromExceptionCode(STATUS_INVALID_OPERATION);
     }
     mIsActive = true;

@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-service vendor.gnss-kona /vendor/bin/hw/android.hardware.gnss-service.kona
+service vendor.gnss-kona /apex/com.android.hardware.gnss/bin/hw/android.hardware.gnss-service.kona
     class hal
     user gps
     group gps system inet radio
+
+on property:apex.com.android.hardware.gnss.ready=true
+    start vendor.gnss-kona

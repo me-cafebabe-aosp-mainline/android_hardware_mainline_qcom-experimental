@@ -17,6 +17,7 @@
 #define LOG_TAG "GnssPsdsAidl"
 
 #include "GnssPsds.h"
+
 #include <aidl/android/hardware/gnss/BnGnss.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -25,12 +26,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utils/SystemClock.h>
+
 #include <string>
+
+#include "HelperPath.h"
 
 namespace aidl::android::hardware::gnss {
 
 namespace {
-constexpr char kHelperPath[] = "/vendor/bin/kona-gnss";
 constexpr size_t kMaxPsdsSize = 512 * 1024;
 constexpr int64_t kPsdsRefreshIntervalNs = 24LL * 60 * 60 * 1000000000LL;
 constexpr int64_t kPsdsRetryIntervalNs = 5LL * 60 * 1000000000LL;
@@ -116,7 +119,7 @@ ndk::ScopedAStatus GnssPsds::injectPsdsData(PsdsType psdsType,
         dup2(inPipe[0], STDIN_FILENO);
         dup2(outPipe[1], STDOUT_FILENO);
         dup2(outPipe[1], STDERR_FILENO);
-        execl(kHelperPath, kHelperPath, "--inject-xtra", "-", (char*)nullptr);
+        execl(HelperPath(), HelperPath(), "--inject-xtra", "-", (char*)nullptr);
         _exit(127);
     }
 

@@ -8,5 +8,10 @@ Note that `kona` is the codename of SM8250 SoC.
 
 ## Packaging
 
-Add `kona-gnss` and `android.hardware.gnss-service.kona` to `PRODUCT_PACKAGES`
+Vendor APEX `com.android.hardware.gnss.kona` (manifest name
+`com.android.hardware.gnss`, `supportsRebootlessUpdate: true`) ships both
+binaries. The HAL resolves `kona-gnss` under `/apex/<manifest name>/bin/`
+with `AApexInfo_create()`.
+
+Add `com.android.hardware.gnss.kona` to `PRODUCT_PACKAGES`
 (with `hardware/mainline/qcom-experimental` in `PRODUCT_SOONG_NAMESPACES`).
