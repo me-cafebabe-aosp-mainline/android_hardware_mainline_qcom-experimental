@@ -94,5 +94,6 @@ apex {
     prebuilts: [
         "android.hardware.gnss-service.kona.rc",
         "android.hardware.gnss-service.kona.xml",
+        "android.hardware.location.gps.prebuilt.xml",
     ],
 }
