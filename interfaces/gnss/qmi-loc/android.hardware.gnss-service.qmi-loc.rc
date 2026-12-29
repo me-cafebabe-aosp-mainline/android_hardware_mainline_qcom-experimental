@@ -1,0 +1,4 @@
+service vendor.gnss-qmi-loc /vendor/bin/hw/android.hardware.gnss-service.qmi-loc
+    class hal
+    user gps
+    group gps
