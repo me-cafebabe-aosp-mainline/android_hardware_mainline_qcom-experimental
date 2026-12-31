@@ -10,8 +10,8 @@
 #include <aidl/android/hardware/gnss/BnGnssConfiguration.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <thread>
@@ -156,8 +156,8 @@ void Gnss::Receive() {
             break;
         }
         case QRTR_TYPE_DATA: {
-            const auto message = QmiMessage::Parse(static_cast<const uint8_t*>(packet.data),
-                                                   packet.data_len);
+            const auto message =
+                    QmiMessage::Parse(static_cast<const uint8_t*>(packet.data), packet.data_len);
             if (!message.has_value()) break;
             if (message->type() == QmiMessage::Type::kIndication) {
                 OnIndication(*message);
@@ -353,8 +353,7 @@ ScopedAStatus Gnss::stopNmea() {
     return ScopedAStatus::ok();
 }
 
-ScopedAStatus Gnss::injectTime(int64_t time_ms, int64_t time_reference_ms,
-                               int32_t uncertainty_ms) {
+ScopedAStatus Gnss::injectTime(int64_t time_ms, int64_t time_reference_ms, int32_t uncertainty_ms) {
     const int64_t now_ms = time_ms + ::android::elapsedRealtime() - time_reference_ms;
     std::lock_guard<std::mutex> lock(lock_);
     const bool sent = SendLocked(Request(kInjectTime)

@@ -99,8 +99,7 @@ std::set<uint16_t> ParseSatellitesUsed(const QmiMessage& report) {
     return used;
 }
 
-std::vector<GnssSvInfo> ParseSatellites(const QmiMessage& report,
-                                        const std::set<uint16_t>& used) {
+std::vector<GnssSvInfo> ParseSatellites(const QmiMessage& report, const std::set<uint16_t>& used) {
     // Valid fields, system, ID, health, status, navigation data, elevation,
     // azimuth, signal; packed.
     constexpr size_t kSize = 4 + 4 + 2 + 1 + 4 + 1 + 4 + 4 + 4;

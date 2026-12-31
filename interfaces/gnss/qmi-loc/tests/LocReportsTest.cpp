@@ -97,9 +97,9 @@ TEST(LocReportsTest, NoFix) {
                                        .Add<double>(0x10, 1)
                                        .Add<double>(0x11, 1))
                          .has_value());
-    EXPECT_FALSE(ParsePosition(
-                         QmiMessage(QmiMessage::Type::kIndication, 0, 0x24).Add<uint32_t>(0x01, 0))
-                         .has_value());
+    EXPECT_FALSE(
+            ParsePosition(QmiMessage(QmiMessage::Type::kIndication, 0, 0x24).Add<uint32_t>(0x01, 0))
+                    .has_value());
 }
 
 TEST(LocReportsTest, SatellitesUsed) {
