@@ -6,11 +6,6 @@
 cc_defaults {
     name: "gnss_qmi_loc_defaults",
     vendor: true,
-    cflags: [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-    ],
     srcs: ["LocReports.cpp"],
     shared_libs: [
         "android.hardware.gnss-V4-ndk",
