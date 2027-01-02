@@ -1,4 +1,0 @@
-service vendor.gnss-qmi-loc /vendor/bin/hw/android.hardware.gnss-service.qmi-loc
-    class qcom_modem
-    user gps
-    group gps
